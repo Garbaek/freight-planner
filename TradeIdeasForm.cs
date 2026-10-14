@@ -60,6 +60,7 @@ public sealed class TradeIdeasForm : Form
         _headers =
         [
             ("WHAT CAN I HAUL FROM HERE?", $"Buy-and-sell runs for the {ship.Name} ({ship.CapacityScu:N0} SCU, {ShipCatalog.SummarizeCargo(ship)}). Prices are UEX community reports and your own confirmed observations; treat the profit as an estimate."),
+            ("WHERE DO I SELL THIS?", "Cargo you already carry, such as a mission reward: what it brings where you are, and who pays more."),
             ("MARKET REPORTER", "Record what a terminal really charges and pays: type it in or read a screenshot, check it, save it, and send it to UEX if you want."),
             ("TRADING JOURNAL", "The runs you actually flew and what they really earned."),
             ("MARKET HISTORY", "Every price you saved, next to what UEX had at the time."),
@@ -105,6 +106,7 @@ public sealed class TradeIdeasForm : Form
         ideas.Controls.Add(left);
         ideas.Controls.Add(footer);
         _tabs.TabPages.Add(ideas);
+        AddTab("Sell cargo", new SellCargoPanel(_context, () => Station));
         if (store is not null)
         {
             _reporter = new MarketReporterPanel(_context);
@@ -134,7 +136,7 @@ public sealed class TradeIdeasForm : Form
         _quickReport.Click += async (_, _) =>
         {
             if (_reporter is null) return;
-            _tabs.SelectedIndex = 1;
+            _tabs.SelectedTab = (TabPage)_reporter.Parent!;
             await _reporter.QuickReportAsync(_stations.SelectedItem as UexTerminal);
         };
         _grid.SelectionChanged += (_, _) => _sendTablet.Enabled = SelectedIdea is not null;

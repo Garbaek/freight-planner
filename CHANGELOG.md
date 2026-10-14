@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New **Sell cargo** tab in the trading window for cargo you already carry, such as a mission reward: pick where you are, how many SCU and which commodity, and it lists every terminal that buys it with the price, what your load brings (limited by reported demand), the distance and the difference against selling where you are. Uses UEX prices and your own confirmed ones, like Trade ideas.
 - Trade ideas now separate the reported maximum from a conservative **Likely SCU** and **Expected profit**. The estimate uses UEX user-trade averages plus the pilot's own actual purchase fills and buyer acceptance from earlier runs.
 - Starting a run uses the likely load and its valid crate breakdown by default; untick **Start with likely SCU** to deliberately try the reported maximum.
 - Routes have a Low / Medium / High / Unknown risk explanation using UEX sample counts, price volatility and route score. Hover the risk cell to see the evidence instead of trusting a single opaque ranking.
