@@ -28,8 +28,8 @@ android {
         applicationId = "lan.asta.freightcopilot"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.8.0"
+        versionCode = 15
+        versionName = "0.9.1"
     }
 
     buildTypes {

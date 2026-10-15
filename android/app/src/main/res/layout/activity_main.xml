@@ -2,7 +2,8 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/mfd_background">
+    android:background="@drawable/mfd_background"
+    android:tag="mfd_background">
 
     <ScrollView
         android:id="@+id/accountPanel"
@@ -25,6 +26,7 @@
                 android:layout_marginEnd="18dp"
                 android:layout_weight="1.15"
                 android:background="@drawable/mfd_panel"
+                android:tag="mfd_panel"
                 android:gravity="center_vertical"
                 android:orientation="vertical"
                 android:padding="28dp">
@@ -80,6 +82,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="0.85"
                 android:background="@drawable/mfd_panel_bright"
+                android:tag="mfd_panel_bright"
                 android:orientation="vertical"
                 android:padding="24dp">
 
@@ -99,6 +102,7 @@
                     android:layout_height="46dp"
                     android:layout_marginTop="14dp"
                     android:background="@drawable/mfd_input"
+                    android:tag="mfd_input"
                     android:fontFamily="monospace"
                     android:hint="SERVER ENDPOINT"
                     android:importantForAutofill="no"
@@ -115,6 +119,7 @@
                     android:layout_marginTop="8dp"
                     android:autofillHints="name"
                     android:background="@drawable/mfd_input"
+                    android:tag="mfd_input"
                     android:fontFamily="monospace"
                     android:hint="DISPLAY NAME"
                     android:inputType="textPersonName"
@@ -131,6 +136,7 @@
                     android:layout_marginTop="8dp"
                     android:autofillHints="emailAddress"
                     android:background="@drawable/mfd_input"
+                    android:tag="mfd_input"
                     android:fontFamily="monospace"
                     android:hint="ACCOUNT EMAIL"
                     android:inputType="textEmailAddress"
@@ -146,6 +152,7 @@
                     android:layout_marginTop="8dp"
                     android:autofillHints="password"
                     android:background="@drawable/mfd_input"
+                    android:tag="mfd_input"
                     android:fontFamily="monospace"
                     android:hint="PASSWORD"
                     android:inputType="textPassword"
@@ -177,6 +184,7 @@
                         android:layout_marginEnd="6dp"
                         android:layout_weight="1"
                         android:background="@drawable/mfd_button"
+                        android:tag="mfd_button"
                         android:fontFamily="sans-serif-condensed"
                         android:stateListAnimator="@null"
                         android:text="SIGN IN"
@@ -190,6 +198,7 @@
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
                         android:background="@drawable/mfd_button_outline"
+                        android:tag="mfd_button_outline"
                         android:fontFamily="sans-serif-condensed"
                         android:stateListAnimator="@null"
                         android:text="CREATE ACCOUNT"
@@ -202,6 +211,7 @@
                     android:layout_height="42dp"
                     android:layout_marginTop="8dp"
                     android:background="@drawable/mfd_button_outline"
+                    android:tag="mfd_button_outline"
                     android:fontFamily="monospace"
                     android:stateListAnimator="@null"
                     android:text="RESEND VERIFICATION EMAIL"
@@ -215,6 +225,7 @@
                     android:layout_height="48dp"
                     android:layout_marginTop="8dp"
                     android:background="@drawable/mfd_button"
+                    android:tag="mfd_button"
                     android:fontFamily="sans-serif-condensed"
                     android:stateListAnimator="@null"
                     android:text="SCAN PC QR CODE"
@@ -227,10 +238,24 @@
                     android:layout_height="42dp"
                     android:layout_marginTop="8dp"
                     android:background="@drawable/mfd_button_outline"
+                    android:tag="mfd_button_outline"
                     android:fontFamily="monospace"
                     android:stateListAnimator="@null"
                     android:text="OPEN OFFLINE DISPLAY DEMO"
                     android:textColor="#8FB1B6"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/chooseTheme"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/mfd_button_outline"
+                    android:tag="mfd_button_outline"
+                    android:fontFamily="monospace"
+                    android:stateListAnimator="@null"
+                    android:text="DISPLAY THEME"
+                    android:textColor="#E6C879"
                     android:textSize="11sp" />
 
                 <CheckBox
@@ -258,6 +283,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="@drawable/mfd_background"
+        android:tag="mfd_background"
         android:orientation="vertical"
         android:padding="12dp"
         android:visibility="gone">
@@ -276,6 +302,7 @@
             android:layout_width="match_parent"
             android:layout_height="68dp"
             android:background="@drawable/mfd_panel"
+            android:tag="mfd_panel"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="16dp">
@@ -318,11 +345,25 @@
                 android:textStyle="bold" />
 
             <Button
+                android:id="@+id/chooseThemeCockpit"
+                android:layout_width="96dp"
+                android:layout_height="42dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/mfd_button_outline"
+                android:tag="mfd_button_outline"
+                android:fontFamily="monospace"
+                android:stateListAnimator="@null"
+                android:text="THEME"
+                android:textColor="#E6C879"
+                android:textSize="10sp" />
+
+            <Button
                 android:id="@+id/relinkPc"
                 android:layout_width="118dp"
                 android:layout_height="42dp"
                 android:layout_marginEnd="8dp"
                 android:background="@drawable/mfd_button_outline"
+                android:tag="mfd_button_outline"
                 android:fontFamily="monospace"
                 android:stateListAnimator="@null"
                 android:text="RELINK PC"
@@ -334,6 +375,7 @@
                 android:layout_width="132dp"
                 android:layout_height="42dp"
                 android:background="@drawable/mfd_button_outline"
+                android:tag="mfd_button_outline"
                 android:fontFamily="monospace"
                 android:stateListAnimator="@null"
                 android:text="CREW ACCOUNT"
@@ -347,6 +389,7 @@
             android:layout_height="74dp"
             android:layout_marginTop="8dp"
             android:background="@drawable/mfd_panel_bright"
+            android:tag="mfd_panel_bright"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:padding="12dp"
@@ -383,6 +426,7 @@
                 android:layout_height="44dp"
                 android:layout_marginStart="12dp"
                 android:background="@drawable/mfd_button"
+                android:tag="mfd_button"
                 android:fontFamily="monospace"
                 android:stateListAnimator="@null"
                 android:text="SCAN QR"
@@ -395,6 +439,7 @@
                 android:layout_height="44dp"
                 android:layout_marginHorizontal="12dp"
                 android:background="@drawable/mfd_input"
+                android:tag="mfd_input"
                 android:digits="0123456789"
                 android:fontFamily="monospace"
                 android:gravity="center"
@@ -413,6 +458,7 @@
                 android:layout_width="142dp"
                 android:layout_height="44dp"
                 android:background="@drawable/mfd_button"
+                android:tag="mfd_button"
                 android:fontFamily="monospace"
                 android:stateListAnimator="@null"
                 android:text="ESTABLISH LINK"
@@ -425,6 +471,7 @@
             android:layout_height="76dp"
             android:layout_marginTop="8dp"
             android:background="@drawable/mfd_panel"
+            android:tag="mfd_panel"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="16dp">
@@ -491,6 +538,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="220dp"
                     android:background="@drawable/mfd_panel"
+                    android:tag="mfd_panel"
                     android:fontFamily="monospace"
                     android:gravity="center"
                     android:letterSpacing="0.08"

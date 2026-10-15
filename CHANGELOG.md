@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 — 2026-10-15
+
+Android app only; the Windows app stays at 0.9.0.
+
+- **Display themes** on the tablet, which 0.9.0 left out by mistake. Besides the standard Logistics Terminal there are Industrial Hauler, Luxury Trader and Smuggler; choose one with **Display theme** on the sign-in screen or **Theme** in the cockpit. They are supporter themes, free while testing. Installs over 0.9.0 and stays signed in.
+
+## 0.9.0 — 2026-10-15
 
 - New **Sell cargo** tab in the trading window for cargo you already carry, such as a mission reward: pick where you are, how many SCU and which commodity, and it lists every terminal that buys it with the price, what your load brings (limited by reported demand), the distance and the difference against selling where you are. Uses UEX prices and your own confirmed ones, like Trade ideas.
 - Trade ideas now separate the reported maximum from a conservative **Likely SCU** and **Expected profit**. The estimate uses UEX user-trade averages plus the pilot's own actual purchase fills and buyer acceptance from earlier runs.

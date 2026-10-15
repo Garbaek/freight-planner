@@ -3,9 +3,10 @@ package lan.asta.freightcopilot
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Color
+import android.content.res.ColorStateList
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -51,6 +52,8 @@ class MainActivity : Activity() {
     private lateinit var planEmpty: TextView
     private lateinit var planStops: LinearLayout
     private lateinit var vault: SessionVault
+    private lateinit var palette: Palette
+    private lateinit var painter: ThemePainter
     private var launchPingSent = false
     private var demoMode = false
     @Volatile private var planPolling = false
@@ -67,10 +70,14 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        vault = SessionVault(this)
+        palette = Themes.byId(vault.themeId())
+        painter = ThemePainter(palette, resources.displayMetrics.density)
         setContentView(R.layout.activity_main)
+        window.setBackgroundDrawable(ColorDrawable(palette.window))
+        painter.applyTo(findViewById(android.R.id.content))
         enterImmersiveMode()
         bindViews()
-        vault = SessionVault(this)
         server.setText(vault.serverUrl())
         wireActions()
         shareUsage.isChecked = vault.shareAnonymousUsage()
@@ -80,6 +87,46 @@ class MainActivity : Activity() {
         }
         sendAnonymousLaunch()
         showSessionOrForm()
+        // A theme change reloads the screen; the demo comes back where it was.
+        if (savedInstanceState?.getBoolean("demo_mode") == true && vault.displayName().isNullOrBlank()) {
+            demoMode = true
+            openCockpit()
+            if (savedInstanceState.getBoolean("demo_trade")) {
+                demoTrade = true
+                renderPlan(demoTradePlan())
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("demo_mode", demoMode)
+        outState.putBoolean("demo_trade", demoTrade)
+    }
+
+    override fun onDestroy() {
+        stopPlanPolling()
+        stopRunClock()
+        super.onDestroy()
+    }
+
+    private fun chooseTheme() {
+        val labels = Themes.all.map { theme ->
+            val tier = if (theme.supporter) "SUPPORTER THEME · FREE WHILE TESTING" else "STANDARD"
+            "${theme.name.uppercase()}\n${theme.blurb}\n$tier"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Display theme")
+            .setSingleChoiceItems(labels, Themes.all.indexOf(palette)) { dialog, which ->
+                dialog.dismiss()
+                val chosen = Themes.all[which]
+                if (chosen.id != palette.id) {
+                    vault.setThemeId(chosen.id)
+                    recreate()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     override fun onResume() {
@@ -175,6 +222,8 @@ class MainActivity : Activity() {
         resendVerification.setOnClickListener { resendVerificationEmail() }
         findViewById<Button>(R.id.scanQrLogin).setOnClickListener { scanPcQrCode() }
         findViewById<Button>(R.id.scanQrPair).setOnClickListener { scanPcQrCode() }
+        findViewById<Button>(R.id.chooseTheme).setOnClickListener { chooseTheme() }
+        findViewById<Button>(R.id.chooseThemeCockpit).setOnClickListener { chooseTheme() }
     }
 
     private fun scanPcQrCode() {
@@ -224,7 +273,7 @@ class MainActivity : Activity() {
 
     // The scanner is reachable from both the sign-in form and the cockpit's pairing bar.
     private fun showLinkMessage(message: String, error: Boolean) {
-        val color = if (error) Color.rgb(255, 153, 141) else Color.rgb(230, 200, 121)
+        val color = if (error) palette.error else palette.highlight
         val target = if (cockpitPanel.visibility == View.VISIBLE) pairingStatus else status
         target.text = message
         target.setTextColor(color)
@@ -249,7 +298,7 @@ class MainActivity : Activity() {
     }
 
     private fun showNotice(message: String) {
-        status.setTextColor(Color.rgb(101, 216, 222))
+        status.setTextColor(palette.accent)
         status.text = message.uppercase()
     }
 
@@ -258,7 +307,7 @@ class MainActivity : Activity() {
         submit.text = "SIGN IN"
         switchMode.text = "CREATE ACCOUNT ON WEBSITE"
         status.text = "NEW ACCOUNTS USE PRIVATE ALTCHA VERIFICATION"
-        status.setTextColor(Color.rgb(143, 177, 182))
+        status.setTextColor(palette.textMuted)
     }
 
     private fun openRegistrationPage() {
@@ -319,12 +368,12 @@ class MainActivity : Activity() {
                 pairedName != null -> "● TELEMETRY LINK // $pairedName"
                 else -> "● ACCOUNT READY // LINK REQUIRED"
             }
-            setTextColor(if (demoMode) Color.rgb(230, 200, 121) else Color.rgb(101, 216, 222))
+            setTextColor(if (demoMode) palette.highlight else palette.accent)
         }
         pairingPanel.visibility = if (!demoMode && vault.pairedDeviceId() == null) View.VISIBLE else View.GONE
         relinkPcButton.visibility = if (demoMode) View.GONE else View.VISIBLE
         pairingStatus.text = "Choose Pair phone in the Windows client, then scan its QR code or enter the six-digit code."
-        pairingStatus.setTextColor(Color.rgb(175, 196, 199))
+        pairingStatus.setTextColor(palette.textSoft)
         when {
             demoMode -> renderPlan(demoPlan())
             vault.pairedDeviceId() != null -> startPlanPolling()
@@ -336,12 +385,12 @@ class MainActivity : Activity() {
         val code = pairingCode.text.toString().trim()
         if (!code.matches(Regex("^[0-9]{6}$"))) {
             pairingStatus.text = "LINK ERROR // ENTER THE SIX-DIGIT PC CODE"
-            pairingStatus.setTextColor(Color.rgb(255, 153, 141))
+            pairingStatus.setTextColor(palette.error)
             return
         }
         pairPcButton.isEnabled = false
         pairingStatus.text = "ESTABLISHING ENCRYPTED TELEMETRY LINK…"
-        pairingStatus.setTextColor(Color.rgb(230, 200, 121))
+        pairingStatus.setTextColor(palette.highlight)
         Thread {
             runCatching { authorized { api, token -> api.pairPc(token, code) } }
                 .onSuccess { device -> runOnUiThread {
@@ -352,7 +401,7 @@ class MainActivity : Activity() {
                 } }
                 .onFailure { error -> runOnUiThread {
                     pairPcButton.isEnabled = true
-                    pairingStatus.setTextColor(Color.rgb(255, 153, 141))
+                    pairingStatus.setTextColor(palette.error)
                     pairingStatus.text = "LINK ERROR // ${error.message ?: "PAIRING FAILED"}"
                 } }
         }.start()
@@ -368,11 +417,11 @@ class MainActivity : Activity() {
         pairingCode.text.clear()
         pairingStatus.apply {
             text = "RESYNC READY // CHOOSE PAIR PHONE IN THE WINDOWS CLIENT, THEN SCAN ITS QR OR ENTER ITS CODE"
-            setTextColor(Color.rgb(230, 200, 121))
+            setTextColor(palette.highlight)
         }
         findViewById<TextView>(R.id.connectionStatus).apply {
             text = "● ACCOUNT READY // NEW PC LINK REQUIRED"
-            setTextColor(Color.rgb(101, 216, 222))
+            setTextColor(palette.accent)
         }
         planSummary.text = "ACCOUNT SESSION PRESERVED // ESTABLISH A NEW WINDOWS TELEMETRY LINK"
         pairingCode.requestFocus()
@@ -427,7 +476,7 @@ class MainActivity : Activity() {
                                 renderPlan(plan)
                                 findViewById<TextView>(R.id.connectionStatus).apply {
                                     text = "● TELEMETRY LINK // ${vault.pairedDeviceName() ?: "PC"}"
-                                    setTextColor(Color.rgb(101, 216, 222))
+                                    setTextColor(palette.accent)
                                 }
                             }
                         }
@@ -441,17 +490,17 @@ class MainActivity : Activity() {
                                 pairingPanel.visibility = View.VISIBLE
                                 findViewById<TextView>(R.id.connectionStatus).apply {
                                     text = "● ACCOUNT READY // LINK REQUIRED"
-                                    setTextColor(Color.rgb(101, 216, 222))
+                                    setTextColor(palette.accent)
                                 }
                                 pairingStatus.text = "LINK EXPIRED // GENERATE A NEW PAIRING CODE"
-                                pairingStatus.setTextColor(Color.rgb(255, 153, 141))
+                                pairingStatus.setTextColor(palette.error)
                                 renderPlan(null)
                             }
                         } else {
                             runOnUiThread {
                                 findViewById<TextView>(R.id.connectionStatus).apply {
                                     text = "● TELEMETRY SYNC ERROR"
-                                    setTextColor(Color.rgb(255, 153, 141))
+                                    setTextColor(palette.error)
                                 }
                                 planSummary.text = "SYNC ERROR // ${(error.message ?: "PLAN REQUEST FAILED").uppercase()}"
                             }
@@ -510,9 +559,9 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(16), dp(12), dp(16), dp(16))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(2).toFloat()
-                    setColor(if (current) Color.rgb(16, 53, 59) else Color.rgb(8, 25, 29))
-                    setStroke(dp(if (current) 2 else 1), if (current) Color.rgb(101, 216, 222) else Color.rgb(49, 90, 98))
+                    cornerRadius = dp(palette.corner).toFloat()
+                    setColor(if (current) palette.cardCurrent else palette.card)
+                    setStroke(dp(if (current) 2 else 1), if (current) palette.accent else palette.panelStroke)
                 }
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(8)
@@ -526,10 +575,11 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             }
             val stopCheck = CheckBox(this).apply {
+                buttonTintList = ColorStateList.valueOf(palette.accent)
                 text = if (stopDone) "STOP ${stop.number.toString().padStart(2, '0')} COMPLETE" else
                     if (current) "CURRENT STOP" else "STOP ${stop.number.toString().padStart(2, '0')}"
                 textSize = 11f
-                setTextColor(if (stopDone) Color.rgb(124, 211, 177) else if (current) Color.rgb(101, 216, 222) else Color.rgb(143, 177, 182))
+                setTextColor(if (stopDone) palette.success else if (current) palette.accent else palette.textMuted)
                 typeface = Typeface.create("monospace", Typeface.BOLD)
                 isChecked = stopDone
                 layoutParams = LinearLayout.LayoutParams(dp(250), LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -548,7 +598,7 @@ class MainActivity : Activity() {
                 }
             }
             header.addView(stopCheck)
-            header.addView(planText(stop.location.uppercase(), 20f, Color.rgb(243, 235, 201), true, 2).apply {
+            header.addView(planText(stop.location.uppercase(), 20f, palette.headline, true, 2).apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginStart = dp(14)
                 }
@@ -556,9 +606,9 @@ class MainActivity : Activity() {
             header.addView(Button(this).apply {
                 text = if (collapsedStops.contains(index)) "OPEN  ▾" else "FOLD  ▴"
                 textSize = 10f
-                setTextColor(Color.rgb(175, 196, 199))
+                setTextColor(palette.textSoft)
                 typeface = Typeface.create("monospace", Typeface.BOLD)
-                background = resources.getDrawable(R.drawable.mfd_button_outline, theme)
+                background = painter.outlineButton()
                 stateListAnimator = null
                 layoutParams = LinearLayout.LayoutParams(dp(112), dp(40))
                 setOnClickListener {
@@ -574,7 +624,7 @@ class MainActivity : Activity() {
             }
 
             card.addView(View(this).apply {
-                setBackgroundColor(if (current) Color.rgb(55, 117, 124) else Color.rgb(35, 69, 75))
+                setBackgroundColor(if (current) palette.dividerCurrent else palette.divider)
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
                     bottomMargin = dp(10)
                 }
@@ -586,12 +636,12 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             }
             val actions = listOf(
-                ChecklistSection("D", "DROP OFF", stop.deliveries, Color.rgb(230, 200, 121)),
-                ChecklistSection("P", "PICK UP", stop.pickups, Color.rgb(101, 216, 222)),
-                ChecklistSection("K", "PACKING ORDER", stop.packing, Color.rgb(199, 151, 201))
+                ChecklistSection("D", "DROP OFF", stop.deliveries, palette.highlight),
+                ChecklistSection("P", "PICK UP", stop.pickups, palette.accent),
+                ChecklistSection("K", "PACKING ORDER", stop.packing, palette.packing)
             ).filter { it.items.isNotEmpty() }
             if (actions.isEmpty()) {
-                operations.addView(planText("NO CARGO ACTIONS AT THIS STOP", 13f, Color.rgb(102, 135, 141), false, 8))
+                operations.addView(planText("NO CARGO ACTIONS AT THIS STOP", 13f, palette.textDim, false, 8))
             } else {
                 actions.forEachIndexed { actionIndex, action ->
                     addChecklistSection(operations, plan, planIdentity, checkedItems, index, action, actionIndex > 0)
@@ -633,13 +683,13 @@ class MainActivity : Activity() {
         }
         val shownBuyScu = if (trade.boughtScu > 0) trade.boughtScu else trade.scu
         val shownBuyPrice = trade.actualBuy ?: trade.buy
-        cards.addView(tradeCard(if (trade.boughtScu > 0) "PURCHASED" else "BUY", Color.rgb(101, 216, 222), "$shownBuyScu SCU ${trade.commodity}".uppercase(), listOfNotNull(
+        cards.addView(tradeCard(if (trade.boughtScu > 0) "PURCHASED" else "BUY", palette.accent, "$shownBuyScu SCU ${trade.commodity}".uppercase(), listOfNotNull(
             "AT ${trade.from.uppercase()}",
             trade.fromDetail.takeIf { it.isNotEmpty() }?.uppercase(),
             "${money(shownBuyPrice)} aUEC / SCU   //   OUTLAY ${money(shownBuyScu * shownBuyPrice)} aUEC",
             "CRATES   ${trade.crates.uppercase()}"
         ), addStartMargin = false))
-        cards.addView(tradeCard("HAUL TO AND SELL AT", Color.rgb(230, 200, 121), trade.to.uppercase(), listOfNotNull(
+        cards.addView(tradeCard("HAUL TO AND SELL AT", palette.highlight, trade.to.uppercase(), listOfNotNull(
             trade.toDetail.takeIf { it.isNotEmpty() }?.uppercase(),
             "${money(trade.sell)} aUEC / SCU   //   SALE ${money(trade.sale)} aUEC",
             "PLANNED PROFIT ${money(trade.profit)} aUEC" + (trade.distance?.let { "   //   ${money(it)} GM" } ?: "")
@@ -648,13 +698,13 @@ class MainActivity : Activity() {
 
         val totals = TextView(this).apply {
             textSize = 19f
-            setTextColor(Color.rgb(243, 235, 201))
+            setTextColor(palette.headline)
             typeface = Typeface.create("monospace", Typeface.BOLD)
             setPadding(dp(16), dp(14), dp(16), dp(14))
             background = GradientDrawable().apply {
-                cornerRadius = dp(2).toFloat()
-                setColor(Color.rgb(16, 53, 59))
-                setStroke(dp(2), Color.rgb(101, 216, 222))
+                cornerRadius = dp(palette.corner).toFloat()
+                setColor(palette.cardCurrent)
+                setStroke(dp(2), palette.accent)
             }
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(8)
@@ -666,13 +716,13 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(10))
             background = GradientDrawable().apply {
-                cornerRadius = dp(2).toFloat()
-                setColor(Color.rgb(8, 25, 29))
-                setStroke(dp(1), Color.rgb(49, 90, 98))
+                cornerRadius = dp(palette.corner).toFloat()
+                setColor(palette.card)
+                setStroke(dp(1), palette.panelStroke)
             }
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
-        list.addView(planText("STARTED ${clockTime(started)}   //   TICK EACH STEP AS YOU FINISH IT", 11f, Color.rgb(143, 177, 182), true, 4))
+        list.addView(planText("STARTED ${clockTime(started)}   //   TICK EACH STEP AS YOU FINISH IT", 11f, palette.textMuted, true, 4))
         trade.steps.forEach { step ->
             val time = times[step.id]
             // The other way of loading was used, so this box is only there to switch to.
@@ -684,13 +734,14 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             }
             row.addView(CheckBox(this).apply {
+                buttonTintList = ColorStateList.valueOf(palette.accent)
                 text = step.label.uppercase()
                 textSize = 17f
-                typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+                typeface = Typeface.create(palette.sansFamily, Typeface.BOLD)
                 setTextColor(when {
-                    time != null -> Color.rgb(124, 211, 177)
-                    otherWayUsed -> Color.rgb(102, 135, 141)
-                    else -> Color.rgb(216, 231, 231)
+                    time != null -> palette.success
+                    otherWayUsed -> palette.textDim
+                    else -> palette.textCard
                 })
                 setPadding(dp(6), dp(12), 0, dp(12))
                 isChecked = time != null
@@ -727,7 +778,7 @@ class MainActivity : Activity() {
                     "${clockTime(time)}   +${span(time - before)}"
                 }
                 textSize = 14f
-                setTextColor(Color.rgb(124, 211, 177))
+                setTextColor(palette.success)
                 typeface = Typeface.create("monospace", Typeface.BOLD)
                 gravity = android.view.Gravity.END
                 setPadding(dp(12), 0, dp(6), 0)
@@ -744,16 +795,16 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(12), dp(16), dp(14))
             background = GradientDrawable().apply {
-                cornerRadius = dp(2).toFloat()
-                setColor(Color.rgb(8, 25, 29))
-                setStroke(dp(1), Color.rgb(49, 90, 98))
+                cornerRadius = dp(palette.corner).toFloat()
+                setColor(palette.card)
+                setStroke(dp(1), palette.panelStroke)
             }
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
                 if (addStartMargin) marginStart = dp(10)
             }
             addView(planText(heading, 11f, accent, true, 0))
-            addView(planText(headline, 24f, Color.rgb(243, 235, 201), true, 4))
-            lines.forEach { addView(planText(it, 15f, Color.rgb(216, 231, 231), false, 6)) }
+            addView(planText(headline, 24f, palette.headline, true, 4))
+            lines.forEach { addView(planText(it, 15f, palette.textCard, false, 6)) }
         }
 
     // Time spent and what the planned profit comes to per hour and per minute of it. The tablet only knows the
@@ -810,9 +861,9 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(12))
             background = GradientDrawable().apply {
-                setColor(Color.rgb(6, 20, 23))
-                setStroke(dp(1), Color.rgb(35, 69, 75))
-                cornerRadius = dp(1).toFloat()
+                setColor(palette.sectionFill)
+                setStroke(dp(1), palette.divider)
+                cornerRadius = dp(palette.corner).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 if (addStartMargin) marginStart = dp(10)
@@ -825,7 +876,7 @@ class MainActivity : Activity() {
             setPadding(dp(8), 0, dp(8), 0)
             setTextColor(section.accent)
             typeface = Typeface.create("monospace", Typeface.BOLD)
-            background = resources.getDrawable(R.drawable.mfd_button_outline, theme)
+            background = painter.outlineButton()
             stateListAnimator = null
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(38))
             setOnClickListener {
@@ -836,10 +887,11 @@ class MainActivity : Activity() {
         if (!collapsed) section.items.forEachIndexed { itemIndex, item ->
             val itemKey = checklistKey(stopIndex, section.kind, itemIndex)
             column.addView(CheckBox(this).apply {
+                buttonTintList = ColorStateList.valueOf(palette.accent)
                 text = item
                 textSize = 14f
-                setTextColor(if (checkedItems.contains(itemKey)) Color.rgb(124, 211, 177) else Color.rgb(216, 231, 231))
-                typeface = Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+                setTextColor(if (checkedItems.contains(itemKey)) palette.success else palette.textCard)
+                typeface = Typeface.create(palette.sansFamily, Typeface.NORMAL)
                 setLineSpacing(0f, 1.16f)
                 setPadding(0, dp(7), 0, dp(3))
                 isChecked = checkedItems.contains(itemKey)
@@ -935,13 +987,13 @@ class MainActivity : Activity() {
                 .onSuccess { runOnUiThread {
                     findViewById<TextView>(R.id.connectionStatus).apply {
                         text = "● TELEMETRY LINK // ${vault.pairedDeviceName() ?: "PC"} // CHECKLIST SYNCED"
-                        setTextColor(Color.rgb(101, 216, 222))
+                        setTextColor(palette.accent)
                     }
                 } }
                 .onFailure { error -> runOnUiThread {
                     findViewById<TextView>(R.id.connectionStatus).apply {
                         text = "● CHECKLIST SYNC ERROR"
-                        setTextColor(Color.rgb(255, 153, 141))
+                        setTextColor(palette.error)
                     }
                     planSummary.text = "CHECKLIST NOT SYNCED // ${(error.message ?: "REQUEST FAILED").uppercase()}"
                 } }
@@ -955,7 +1007,7 @@ class MainActivity : Activity() {
             text = textValue
             textSize = size
             setTextColor(color)
-            typeface = Typeface.create(if (size <= 12f) "monospace" else "sans-serif-condensed", if (bold) Typeface.BOLD else Typeface.NORMAL)
+            typeface = Typeface.create(if (size <= 12f) "monospace" else palette.sansFamily, if (bold) Typeface.BOLD else Typeface.NORMAL)
             setLineSpacing(0f, if (size >= 14f) 1.16f else 1.08f)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 this.topMargin = dp(topMargin)
@@ -1014,7 +1066,7 @@ class MainActivity : Activity() {
     }
 
     private fun showError(message: String) {
-        status.setTextColor(Color.rgb(255, 153, 141))
+        status.setTextColor(palette.error)
         status.text = "ACCESS ERROR // $message"
     }
 

@@ -12,7 +12,12 @@ import javax.crypto.spec.GCMParameterSpec
 
 class SessionVault(context: Context) {
     private val preferences = context.getSharedPreferences("account_session", Context.MODE_PRIVATE)
+    // Display choices are kept apart from the session so signing out does not reset them.
+    private val display = context.getSharedPreferences("display", Context.MODE_PRIVATE)
     private val alias = "freight_copilot_session_key"
+
+    fun themeId(): String? = display.getString("theme", null)
+    fun setThemeId(id: String) = display.edit().putString("theme", id).apply()
 
     fun save(serverUrl: String, session: AuthSession) {
         preferences.edit()
