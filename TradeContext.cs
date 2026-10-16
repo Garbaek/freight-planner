@@ -1,10 +1,12 @@
 namespace FreightCopilot;
 
 // What the main window lends the trading window. SendRunToTablet answers with a line for the status bar;
-// the tablet link itself stays with the main window.
+// the tablet link itself stays with the main window. SetReadGameLog answers with a line for the settings tab and
+// may decline (signed out, or the player said no); ReadGameLog then still says what is in effect.
 public sealed record TradeHost(TradeSettings Settings, LocalOcrService? Ocr, IReadOnlyList<ShipProfile> Ships, Func<ShipProfile> Ship,
     Func<string> ScreenshotFolder, Action<string> SetScreenshotFolder, Action SaveSettings, Func<TradeRun, Task<string>> SendRunToTablet,
-    Func<bool, Task<string>> SetTradeTracker);
+    Func<bool, Task<string>> SetTradeTracker, Func<string?> SignedInAs, Func<bool> ReadGameLog, Func<bool, string> SetReadGameLog,
+    Func<string> GameLogStatus);
 
 // What the trading tabs share: UEX's lists, the local market database and the settings.
 public sealed class TradeContext(TradeHost host, UexClient uex, MarketStore? store)

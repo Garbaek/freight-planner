@@ -18,6 +18,9 @@ public static class NameMatcher
         return wanted.Length >= 3 && terminals.Any(x => new[] { x.Label, x.Nickname, x.Displayname, x.Name }.Any(name => name is { Length: > 0 } && Similarity(wanted, Squash(name)) >= 0.9));
     }
 
+    // 1 for the same letters and digits, falling towards 0 the more edits it takes to turn one into the other.
+    public static double Score(string a, string b) => Similarity(Squash(a), Squash(b));
+
     private static T? Best<T>(string text, IEnumerable<T> items, Func<T, IEnumerable<string>> names, double minimum) where T : class
     {
         var wanted = Squash(text);

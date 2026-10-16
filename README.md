@@ -13,7 +13,7 @@ It is an early alpha. Most of the code was written with AI coding assistants und
 
 ## What it does not do
 
-Freight Planner sends no keyboard, mouse or controller input, does not hook into the game and does not read game memory. It only reads the screenshot files you create yourself.
+Freight Planner sends no keyboard, mouse or controller input, does not hook into the game and does not read game memory. It only reads the screenshot files you create yourself and, if you turn on **Read Game Log**, the `Game.log` text file the game writes for itself.
 
 ## Privacy and architecture
 
@@ -28,6 +28,7 @@ Freight Planner sends no keyboard, mouse or controller input, does not hook into
 - Account creation happens on the website, protected by self-hosted ALTCHA proof of work and email verification. The Windows planner still works locally without an account; one is needed for Windows-to-Android pairing and optional account-based community features.
 - Anonymous launch counting is a separate, off-by-default switch in both apps. When enabled, an app opening sends only `windows` or `android` and the app version. The server immediately adds this to a daily aggregate: it stores no launch event, account, installation ID, IP, user agent, or exact time. The web server's ordinary access log may still record the request IP, as it does for other site requests.
 - The UEX app token and secret key needed for submitting are stored in Windows Credential Manager, encrypted by Windows for your account. They are never written to `settings.json` or a log, and are sent to `api.uexcorp.uk` only.
+- **Read Game Log** (Settings > Account, signed-in accounts only, off by default) follows `StarCitizen\LIVE\Game.log` on this PC. It uses only the lines about contracts (accepted, objectives such as "Deliver 0/7 SCU of Carbon to Baijini Point", complete/failed, the aUEC award), commodity kiosk buys and sells (shop, commodity, SCU, price) and quantum travel. What it found is kept in `game-log.json` next to the app, without your player name or ID. The log itself is never uploaded; the tablet and UEX get only the checklist ticks and trade amounts they would get if you ticked them by hand. Commodities are named from `commodities.json`, built by `tools\update-commodities.py` from the Star Citizen Wiki's game-file extraction.
 - The Windows planner works without an account. An account is only needed to link a tablet. The server stores the account's email, display name and a salted password hash, and relays the route checklist between the two devices in memory.
 
 ## Using it
@@ -38,7 +39,8 @@ Freight Planner sends no keyboard, mouse or controller input, does not hook into
 4. Check the jobs you want to fly together and press **Plan checked jobs**, or leave all jobs unchecked and use **Plan suggested run**.
 5. With no jobs checked, **Compare plans** compares **Highest reward**, **Safest deadlines** and **Shortest flight**.
 6. **Open route view** shows the numbered loading plan. **Execute route** is a persistent accepted/collected/loaded/delivered checklist.
-7. In execution mode, **Start next leg** and **Arrived** teach the app your door-to-door time for the current ship.
+7. Execution mode follows the run by itself: the current stop is the first one with something left to tick, a ticked **Load** row means all of that cargo is on board, and the time from finishing one stop to finishing the next is learned as the door-to-door time for the current ship. **Tick everything at this stop** ticks the current stop in one go.
+   With **Read Game Log** on, accepting a contract and delivering its cargo in the game ticks the rows for you, and kiosk buys and sells fill in a running trade run. A tick the log made can be taken back and stays taken back. After a game crash the game announces your active contracts again at login; that resumes them. A contract it does not announce is listed under **Game log** as *not seen since restart* for you to answer, and after two full sessions without it, as *gone from the game*. The checklist is never unticked by the log.
 8. **Travel map & times** lets you inspect or edit manual and learned route times.
 9. Double-click a contract, or use **Edit / inspect contract**, to compare the screenshot, the raw OCR text and the parsed fields, and to correct anything that was misread.
 10. **Trade ideas** opens the trading window. Its first tab answers "I am at this station, what can I haul and earn from?": pick the station and it lists what the selected ship can buy there and where to sell it, best profit first, with the outlay and the crates to ask for. Illegal goods are marked in red. The other tabs are described under [Trading](#trading).

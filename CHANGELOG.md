@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.2 — 2026-10-16
+
+Windows app only; the Android app stays at 0.9.1.
+
+- **Read Game Log** under Settings > Account, for signed-in accounts, off by default. Freight Planner follows the game's own `Game.log`: accepting and delivering hauling contracts ticks **Execute route**, and commodity kiosk buys and sells are recorded in the running trade run and the trading journal with the exact SCU and price, including buys made in several goes.
+- Safe across game crashes: the login replay of active contracts resumes them by mission ID instead of adding them again, delivery progress never moves back, ticks are only ever added and one you remove is not put back, and where the ship is never ticks anything. Each trade is kept once, however often the log is read.
+- **Execute route** runs itself: ticking **Load** means all of that cargo is loaded (no SCU to type), the current stop moves on when its rows are ticked, and leg times are learned from one finished stop to the next. With the game log, the cargo pickup ticks Collect and Load, and an accepted contract no longer drops out of the plan when its offer timer runs out.
+- **Execute route** starts with an **Accept contracts** window: tick each contract you have accepted in the game before you fly (the ones the game log has seen are ticked already). Each drop-off now has an **Unload** row before **Deliver**, as each pickup has Collect and Load; the game log ticks both when a delivery completes.
+- New **Game log** window: the contracts being followed with their outcome and reward, the kiosk trades and what became of them, and contracts not seen since a restart, to mark as still active or lost.
+- **Completed contracts on the website.** With community statistics on and the game log read, each hauling contract the game reports complete is sent once, with its mission ID, SCU, reward and times, to the new **Completed contracts** totals and top-10 below the community trade tracker. Opting out hides them again, as it does trade runs. Needs the updated server.
+
 ## 0.9.1 — 2026-10-15
 
 Android app only; the Windows app stays at 0.9.0.

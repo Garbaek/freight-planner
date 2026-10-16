@@ -2,8 +2,15 @@ using System.ComponentModel;
 
 namespace FreightCopilot;
 
+// The checklist of a contract run. It follows the run by itself: the current stop is the first one with work left,
+// and the time from finishing one stop to finishing the next is learned as that leg's door-to-door time. Rows are
+// ticked by hand, from the tablet or from the game log; a ticked Load row means all of its cargo is on board and a
+// ticked Unload row that it is off the ship again.
 public sealed class ExecutionForm : Form
 {
+    // A leg that took longer than this was interrupted (a break, a crash), so it teaches nothing.
+    private static readonly TimeSpan LongestLeg = TimeSpan.FromHours(3);
+
     private readonly ManifestResult _manifest;
     private readonly ShipProfile _ship;
     private readonly TravelTimeDatabase _travelTimes;
@@ -14,10 +21,9 @@ public sealed class ExecutionForm : Form
     private readonly Label _current = new() { AutoSize = true, Font = new Font("Segoe UI Semibold", 15), ForeColor = Color.White };
     private readonly Label _summary = new() { AutoSize = true, ForeColor = Color.FromArgb(188, 204, 220) };
     private readonly Label _timer = new() { AutoSize = true, ForeColor = Color.FromArgb(255, 206, 112) };
-    private readonly Button _completeStop = new() { Text = "Complete current stop", AutoSize = true };
-    private readonly Button _depart = new() { Text = "Start next leg", AutoSize = true };
-    private readonly Button _arrive = new() { Text = "Arrived — record time", AutoSize = true };
+    private readonly Button _completeStop = new() { Text = "Tick everything at this stop", AutoSize = true };
     private readonly System.Windows.Forms.Timer _clock = new() { Interval = 1000 };
+    private string _learned = "";
 
     public ExecutionForm(ManifestResult manifest, ShipProfile ship, TravelTimeDatabase travelTimes,
         ExecutionProgress progress, Action<ExecutionProgress> save)
@@ -46,9 +52,8 @@ public sealed class ExecutionForm : Form
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Stop", DataPropertyName = nameof(ExecutionTaskRow.Stop), Width = 55, ReadOnly = true });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Action", DataPropertyName = nameof(ExecutionTaskRow.Action), Width = 85, ReadOnly = true });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Details", DataPropertyName = nameof(ExecutionTaskRow.Details), AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, ReadOnly = true });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Required", DataPropertyName = nameof(ExecutionTaskRow.RequiredDisplay), Width = 90, ReadOnly = true });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Loaded", HeaderText = "Loaded SCU", DataPropertyName = nameof(ExecutionTaskRow.LoadedScu), Width = 92 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Status", DataPropertyName = nameof(ExecutionTaskRow.Status), Width = 120, ReadOnly = true });
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "SCU", DataPropertyName = nameof(ExecutionTaskRow.RequiredDisplay), Width = 80, ReadOnly = true });
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Status", DataPropertyName = nameof(ExecutionTaskRow.Status), Width = 100, ReadOnly = true });
         _grid.DataSource = _tasks;
         _grid.DataError += (_, _) => { };
         _grid.CurrentCellDirtyStateChanged += (_, _) =>
@@ -62,9 +67,7 @@ public sealed class ExecutionForm : Form
         var close = new Button { Text = "Close", AutoSize = true };
         close.Click += (_, _) => Close();
         _completeStop.Click += (_, _) => CompleteCurrentStop();
-        _depart.Click += (_, _) => StartLeg();
-        _arrive.Click += (_, _) => Arrive();
-        footer.Controls.AddRange([close, _arrive, _depart, _completeStop]);
+        footer.Controls.AddRange([close, _completeStop]);
 
         Controls.Add(_grid);
         Controls.Add(footer);
@@ -72,6 +75,7 @@ public sealed class ExecutionForm : Form
         _clock.Tick += (_, _) => UpdateHeader();
         _clock.Start();
         FormClosed += (_, _) => { _clock.Stop(); Persist(); };
+        Follow(learn: false);
         UpdateHeader();
     }
 
@@ -85,82 +89,70 @@ public sealed class ExecutionForm : Form
         base.Dispose(disposing);
     }
 
+    // Picks up ticks made elsewhere (the game log, the tablet) in the progress this window shares with the main window.
+    public void ReloadProgress()
+    {
+        _grid.EndEdit();
+        foreach (var row in _tasks) row.Done = _progress.CompletedTasks.GetValueOrDefault(row.Key);
+        Changed();
+    }
+
     private void SaveRow(ExecutionTaskRow? row)
     {
         if (row is null) return;
-        if (row.Action == "Load")
-        {
-            row.LoadedScu = Math.Clamp(row.LoadedScu, 0, row.RequiredScu);
-            _progress.LoadedScu[row.Key] = row.LoadedScu;
-            if (row.LoadedScu != row.RequiredScu) row.Done = false;
-        }
         _progress.CompletedTasks[row.Key] = row.Done;
+        Changed();
+    }
+
+    private void Changed()
+    {
+        Follow(learn: true);
         Persist();
         _grid.Refresh();
         UpdateHeader();
+    }
+
+    // Moves the current stop to the first one with work left. Finishing the stop the run was at starts the clock
+    // for the next leg; finishing that next stop records the leg. Catching up several stops at once (the log
+    // after a restart) or going back (a tick removed) records nothing.
+    private void Follow(bool learn)
+    {
+        var route = _manifest.LocalRoute;
+        if (route.Count == 0) return;
+        var open = _tasks.Where(x => !x.Done).Select(x => Math.Max(0, x.StopIndex)).DefaultIfEmpty(route.Count).Min();
+        var at = _progress.CurrentStopIndex;
+        _progress.CurrentStopCompleted = open >= route.Count;
+        if (open == at) return;
+
+        if (learn && open == at + 1 && _progress.LegStartedAtUtc is { } started &&
+            _progress.TimingTo.Equals(route[at], StringComparison.Ordinal) && DateTime.UtcNow - started is var elapsed && elapsed <= LongestLeg)
+        {
+            var minutes = Math.Max(1, (int)Math.Round(elapsed.TotalMinutes));
+            var result = _travelTimes.RecordObservation(_progress.TimingFrom, _progress.TimingTo, minutes, _ship.Name);
+            _learned = $"Learned {ManifestOptimizer.MapLocationLabel(_progress.TimingFrom)} → {ManifestOptimizer.MapLocationLabel(_progress.TimingTo)}: " +
+                       $"{minutes} min (average {result.Minutes} min from {result.SampleCount} run(s))";
+        }
+        if (learn && open == at + 1 && open < route.Count)
+            (_progress.TimingFrom, _progress.TimingTo, _progress.LegStartedAtUtc) = (route[at], route[open], DateTime.UtcNow);
+        else
+            (_progress.TimingFrom, _progress.TimingTo, _progress.LegStartedAtUtc) = ("", "", null);
+        _progress.CurrentStopIndex = Math.Min(open, route.Count - 1);
     }
 
     private void CompleteCurrentStop()
     {
         _grid.EndEdit();
-        if (_progress.CurrentStopIndex >= _manifest.LocalRoute.Count) return;
-        var acceptanceMissing = _tasks.Where(x => x.Action == "Accept" && !x.Done).ToList();
-        if (_progress.CurrentStopIndex == 0 && acceptanceMissing.Count > 0)
-        {
-            MessageBox.Show("Check every contract as accepted before completing the first stop.", "Contracts not confirmed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        var stop = _progress.CurrentStopIndex;
+        if (stop == 0 && _tasks.Any(x => x.Action == "Accept" && !x.Done) &&
+            MessageBox.Show("Not every contract is ticked as accepted. Tick them as accepted too?", "Contracts not confirmed",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
-        }
-        var shortages = _tasks.Where(x => x.StopIndex == _progress.CurrentStopIndex && x.Action == "Load" && x.LoadedScu != x.RequiredScu).ToList();
-        if (shortages.Count > 0)
-        {
-            MessageBox.Show(string.Join(Environment.NewLine, shortages.Select(x => $"{x.Details}: {x.LoadedScu}/{x.RequiredScu} SCU loaded")),
-                "Cargo discrepancy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-        foreach (var task in _tasks.Where(x => x.StopIndex == _progress.CurrentStopIndex))
+        foreach (var task in _tasks.Where(x => Math.Max(0, x.StopIndex) == stop))
         {
             task.Done = true;
             _progress.CompletedTasks[task.Key] = true;
         }
-        _progress.CurrentStopCompleted = true;
-        Persist();
-        _grid.Refresh();
-        UpdateHeader();
-        if (_progress.CurrentStopIndex == _manifest.LocalRoute.Count - 1)
-            MessageBox.Show("All route stops and cargo actions are complete.", "Freight run complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
-    }
-
-    private void StartLeg()
-    {
-        if (!_progress.CurrentStopCompleted)
-        {
-            MessageBox.Show("Complete the current stop first.", "Current stop unfinished", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-        if (_progress.CurrentStopIndex >= _manifest.LocalRoute.Count - 1) return;
-        _progress.TimingFrom = _manifest.LocalRoute[_progress.CurrentStopIndex];
-        _progress.TimingTo = _manifest.LocalRoute[_progress.CurrentStopIndex + 1];
-        _progress.LegStartedAtUtc = DateTime.UtcNow;
-        Persist();
-        UpdateHeader();
-    }
-
-    private void Arrive()
-    {
-        if (_progress.LegStartedAtUtc is null) return;
-        var elapsed = DateTime.UtcNow - _progress.LegStartedAtUtc.Value;
-        var minutes = Math.Max(1, (int)Math.Round(elapsed.TotalMinutes));
-        var learned = _travelTimes.RecordObservation(_progress.TimingFrom, _progress.TimingTo, minutes, _ship.Name);
-        _progress.CurrentStopIndex = Math.Min(_progress.CurrentStopIndex + 1, _manifest.LocalRoute.Count - 1);
-        _progress.CurrentStopCompleted = false;
-        _progress.LegStartedAtUtc = null;
-        _progress.TimingFrom = "";
-        _progress.TimingTo = "";
-        Persist();
-        _grid.Refresh();
-        UpdateHeader();
-        MessageBox.Show($"Recorded {minutes} minute(s). Learned average: {learned.Minutes} minutes from {learned.SampleCount} run(s) for {_ship.Name}.",
-            "Travel time learned", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        Changed();
     }
 
     private void UpdateHeader()
@@ -168,31 +160,25 @@ public sealed class ExecutionForm : Form
         var route = _manifest.LocalRoute;
         if (route.Count == 0) return;
         var index = Math.Clamp(_progress.CurrentStopIndex, 0, route.Count - 1);
-        _current.Text = $"STOP {index + 1}/{route.Count} — {ManifestOptimizer.MapLocationLabel(route[index])}";
-        var loadTasks = _tasks.Where(x => x.Action == "Load").ToList();
-        var shortage = loadTasks.Sum(x => Math.Max(0, x.RequiredScu - x.LoadedScu));
-        var onboard = loadTasks.Where(x => x.Done).Sum(x => x.LoadedScu) - _tasks.Where(x => x.Action == "Deliver" && x.Done).Sum(x => x.RequiredScu);
-        _summary.Text = $"On board: {Math.Max(0, onboard):N0} SCU  •  Not yet loaded: {shortage:N0} SCU  •  {_tasks.Count(x => x.Done)}/{_tasks.Count} checklist items complete";
-        _summary.ForeColor = shortage > 0 ? Color.FromArgb(255, 206, 112) : Color.FromArgb(124, 211, 177);
-        if (_progress.LegStartedAtUtc is not null)
-        {
-            var elapsed = DateTime.UtcNow - _progress.LegStartedAtUtc.Value;
-            _timer.Text = $"TIMING: {ManifestOptimizer.MapLocationLabel(_progress.TimingFrom)} → {ManifestOptimizer.MapLocationLabel(_progress.TimingTo)} — {elapsed.ToString(@"hh\:mm\:ss")}";
-        }
-        else _timer.Text = _progress.CurrentStopCompleted && index < route.Count - 1 ? "Stop complete — ready to start the next leg" : "";
-        _completeStop.Enabled = !_progress.CurrentStopCompleted;
-        _depart.Enabled = _progress.CurrentStopCompleted && index < route.Count - 1 && _progress.LegStartedAtUtc is null;
-        _arrive.Enabled = _progress.LegStartedAtUtc is not null;
+        var done = _tasks.All(x => x.Done);
+        _current.Text = done ? "RUN COMPLETE" : $"STOP {index + 1}/{route.Count} — {ManifestOptimizer.MapLocationLabel(route[index])}";
+        var notLoaded = _tasks.Where(x => x.Action == "Load" && !x.Done).Sum(x => x.RequiredScu);
+        var offloaded = _tasks.Where(x => x.Action is "Unload" or "Deliver" && x.Done).Select(x => x.Leg).ToHashSet();
+        var onboard = _tasks.Where(x => x.Action == "Load" && x.Done).Sum(x => x.RequiredScu) -
+                      _tasks.Where(x => x.Action == "Unload" && offloaded.Contains(x.Leg)).Sum(x => x.RequiredScu);
+        _summary.Text = $"On board: {Math.Max(0, onboard):N0} SCU  •  Not yet loaded: {notLoaded:N0} SCU  •  {_tasks.Count(x => x.Done)}/{_tasks.Count} checklist items complete";
+        _summary.ForeColor = notLoaded > 0 && !done ? Color.FromArgb(255, 206, 112) : Color.FromArgb(124, 211, 177);
+        _timer.Text = _progress.LegStartedAtUtc is { } started && !done
+            ? $"Flying {ManifestOptimizer.MapLocationLabel(_progress.TimingFrom)} → {ManifestOptimizer.MapLocationLabel(_progress.TimingTo)} — {DateTime.UtcNow - started:hh\\:mm\\:ss}"
+            : _learned;
+        _completeStop.Enabled = !done;
     }
 
     private void FormatRow(int rowIndex)
     {
         if (rowIndex < 0 || _grid.Rows[rowIndex].DataBoundItem is not ExecutionTaskRow row) return;
         _grid.Rows[rowIndex].DefaultCellStyle.BackColor = row.Done ? Color.Honeydew :
-            row.StopIndex == _progress.CurrentStopIndex ? Color.LemonChiffon : Color.White;
-        _grid.Rows[rowIndex].Cells["Loaded"].ReadOnly = row.Action != "Load";
-        if (row.Action == "Load" && row.LoadedScu != row.RequiredScu)
-            _grid.Rows[rowIndex].Cells["Loaded"].Style.BackColor = Color.MistyRose;
+            Math.Max(0, row.StopIndex) == _progress.CurrentStopIndex ? Color.LemonChiffon : Color.White;
     }
 
     private void Persist()
@@ -200,7 +186,8 @@ public sealed class ExecutionForm : Form
         foreach (var row in _tasks)
         {
             _progress.CompletedTasks[row.Key] = row.Done;
-            if (row.Action == "Load") _progress.LoadedScu[row.Key] = row.LoadedScu;
+            // A ticked Load row is the whole leg on board; the tablet and older saves still read the SCU.
+            if (row.Action == "Load") _progress.LoadedScu[row.Key] = row.Done ? row.RequiredScu : 0;
         }
         _save(_progress);
     }
@@ -218,21 +205,22 @@ public sealed class ExecutionForm : Form
                 var pickupIndex = FindStop(manifest.LocalRoute, leg.Pickup, 0);
                 var deliveryIndex = FindStop(manifest.LocalRoute, leg.Destination, Math.Max(0, pickupIndex + 1));
                 var identity = $"{fp}|{cargoIndex}";
-                rows.Add(Make($"collect|{identity}", pickupIndex, "Collect", $"{leg.Scu} SCU {leg.Commodity} for {ManifestOptimizer.MapLocationLabel(leg.Destination)}", leg.Scu));
-                rows.Add(Make($"load|{identity}", pickupIndex, "Load", $"{leg.Commodity} — crates {CratePlanner.Describe(leg.Scu, contract.MaxContainerScu)}", leg.Scu));
-                rows.Add(Make($"deliver|{identity}", deliveryIndex, "Deliver", $"{leg.Scu} SCU {leg.Commodity}", leg.Scu));
+                var crates = CratePlanner.Describe(leg.Scu, contract.MaxContainerScu);
+                rows.Add(Make($"collect|{identity}", pickupIndex, "Collect", $"{leg.Scu} SCU {leg.Commodity} for {ManifestOptimizer.MapLocationLabel(leg.Destination)}", leg.Scu, identity));
+                rows.Add(Make($"load|{identity}", pickupIndex, "Load", $"{leg.Commodity} — crates {crates}", leg.Scu, identity));
+                rows.Add(Make($"unload|{identity}", deliveryIndex, "Unload", $"{leg.Commodity} — crates {crates}", leg.Scu, identity));
+                rows.Add(Make($"deliver|{identity}", deliveryIndex, "Deliver", $"{leg.Scu} SCU {leg.Commodity}", leg.Scu, identity));
             }
         }
-        foreach (var row in rows)
-        {
-            row.Done = progress.CompletedTasks.GetValueOrDefault(row.Key);
-            if (row.Action == "Load") row.LoadedScu = progress.LoadedScu.GetValueOrDefault(row.Key);
-        }
+        foreach (var row in rows) row.Done = progress.CompletedTasks.GetValueOrDefault(row.Key);
+        // Checklists saved before there were Unload rows: a delivered leg was unloaded.
+        foreach (var row in rows.Where(x => x.Action == "Unload" && !progress.CompletedTasks.ContainsKey(x.Key)))
+            row.Done = progress.CompletedTasks.GetValueOrDefault($"deliver|{row.Leg}");
         return rows.OrderBy(x => x.StopIndex).ThenBy(x => ActionOrder(x.Action)).ToList();
 
-        ExecutionTaskRow Make(string key, int stop, string action, string details, int required) => new()
+        ExecutionTaskRow Make(string key, int stop, string action, string details, int required, string leg = "") => new()
         {
-            Key = key, StopIndex = stop, Stop = stop < 0 ? "—" : (stop + 1).ToString(), Action = action, Details = details, RequiredScu = required
+            Key = key, StopIndex = stop, Stop = stop < 0 ? "—" : (stop + 1).ToString(), Action = action, Details = details, RequiredScu = required, Leg = leg
         };
     }
 
@@ -244,19 +232,74 @@ public sealed class ExecutionForm : Form
         return Math.Clamp(start, 0, Math.Max(0, route.Count - 1));
     }
 
-    private static int ActionOrder(string action) => action switch { "Accept" => 0, "Deliver" => 1, "Collect" => 2, "Load" => 3, _ => 4 };
+    private static int ActionOrder(string action) => action switch { "Accept" => 0, "Unload" => 1, "Deliver" => 2, "Collect" => 3, "Load" => 4, _ => 5 };
 
     private sealed class ExecutionTaskRow
     {
         public string Key { get; set; } = "";
+        // The contract and cargo leg the row belongs to; empty for an Accept row.
+        public string Leg { get; set; } = "";
         public int StopIndex { get; set; }
         public string Stop { get; set; } = "";
         public string Action { get; set; } = "";
         public string Details { get; set; } = "";
         public int RequiredScu { get; set; }
         public string RequiredDisplay => RequiredScu > 0 ? $"{RequiredScu} SCU" : "";
-        public int LoadedScu { get; set; }
         public bool Done { get; set; }
-        public string Status => Action == "Load" ? LoadedScu == RequiredScu ? "Ready" : $"{LoadedScu}/{RequiredScu}" : Done ? "Done" : "Pending";
+        public string Status => Done ? "Done" : "Pending";
+    }
+}
+
+// Asked when a contract run starts: which of its contracts have been accepted in the game. Contracts the game log
+// has already seen accepted come pre-ticked. Unticked ones stay as open Accept rows on the checklist.
+public sealed class AcceptContractsForm : Form
+{
+    private readonly CheckedListBox _list = new() { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false };
+    private readonly List<string> _keys = [];
+
+    public AcceptContractsForm(ManifestResult manifest, ExecutionProgress progress)
+    {
+        Text = "Freight Planner — Accept contracts";
+        Width = 640;
+        Height = 380;
+        MinimumSize = new Size(480, 260);
+        StartPosition = FormStartPosition.CenterParent;
+        Font = new Font("Segoe UI", 10);
+        MinimizeBox = false;
+        MaximizeBox = false;
+        ShowInTaskbar = false;
+
+        foreach (var contract in manifest.Contracts.OrderByDescending(x => x.Reward))
+        {
+            var key = $"accept|{ContractIdentity.Fingerprint(contract)}";
+            _keys.Add(key);
+            _list.Items.Add($"{contract.Reward:N0} aUEC — {contract.Title}", progress.CompletedTasks.GetValueOrDefault(key));
+        }
+
+        var intro = new Label
+        {
+            Dock = DockStyle.Top, AutoSize = false, Height = 52, Padding = new Padding(10, 10, 10, 0),
+            Text = "Tick each contract you have accepted in the game before you fly. Contracts the game log has seen accepted are already ticked."
+        };
+        var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 52, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8) };
+        var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
+        var start = new Button { Text = "Start run", AutoSize = true, DialogResult = DialogResult.OK };
+        var all = new Button { Text = "Tick all", AutoSize = true };
+        all.Click += (_, _) => { for (var i = 0; i < _list.Items.Count; i++) _list.SetItemChecked(i, true); };
+        footer.Controls.AddRange([cancel, start, all]);
+        AcceptButton = start;
+        CancelButton = cancel;
+
+        var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(10, 4, 10, 4) };
+        body.Controls.Add(_list);
+        Controls.Add(body);
+        Controls.Add(footer);
+        Controls.Add(intro);
+    }
+
+    // The ticks as chosen, written into progress.
+    public void Apply(ExecutionProgress progress)
+    {
+        for (var i = 0; i < _keys.Count; i++) progress.CompletedTasks[_keys[i]] = _list.GetItemChecked(i);
     }
 }

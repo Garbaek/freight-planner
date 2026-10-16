@@ -58,6 +58,22 @@ public sealed class MainForm : Form
     // The Windows monitor can stay open if a contract plan later replaces the trade run on the tablet.
     private TradeRun? _activeTradeRun;
     private TradeRunMonitorForm? _tradeRunMonitor;
+    private ExecutionForm? _executionWindow;
+
+    // Game.log, for signed-in accounts that turned it on. The tracker keeps what the log said; the parser and
+    // reader only live while reading.
+    private readonly CommodityTable _commodityTable;
+    private readonly GameLogParser _gameLogParser = new();
+    private readonly System.Windows.Forms.Timer _gameLogTimer = new() { Interval = 2000 };
+    private readonly List<GameLogNotice> _gameLogNotices = [];
+    private GameLogTracker? _gameLog;
+    private GameLogReader? _gameLogReader;
+    private GameLogForm? _gameLogWindow;
+    private bool _readingGameLog;
+    private string _gameLogStatus = "Off";
+    private int _gameLogUnconfirmed;
+    private bool _syncingContracts;
+    private DateTime _contractRetryUtc;
 
     // The plan as it was last sent. The tablet keeps showing this one until Send to tablet is pressed again,
     // so its checklist ticks are matched against these stops and not against whatever the PC plan has become.
@@ -90,6 +106,7 @@ public sealed class MainForm : Form
     private readonly Button _travelMap = new() { Text = "Travel map && times", AutoSize = true };
     private readonly Button _tradeIdeas = new() { Text = "Trade ideas", AutoSize = true };
     private readonly Button _tradeMonitor = new() { Text = "Trade monitor", AutoSize = true, Enabled = false };
+    private readonly Button _gameLogButton = new() { Text = "Game log", AutoSize = true, Enabled = false };
     private readonly Button _openHistory = new() { Text = "Plan history", AutoSize = true };
     private readonly Button _forgetImages = new() { Text = "Forget old images", AutoSize = true };
     private readonly Button _clear = new() { Text = "Clear batch", AutoSize = true };
@@ -109,6 +126,7 @@ public sealed class MainForm : Form
         _imageRegistry = new ProcessedImageRegistry(AppContext.BaseDirectory);
         _travelTimes = new TravelTimeDatabase(AppContext.BaseDirectory);
         _sessionStore = new ActiveSessionStore(AppContext.BaseDirectory);
+        _commodityTable = CommodityTable.Load(AppContext.BaseDirectory);
         try { _ocr = new LocalOcrService(); }
         catch (Exception ex) { _ocrError = ex.Message; }
         Text = "Freight Planner — Local OCR";
@@ -127,6 +145,7 @@ public sealed class MainForm : Form
         _planTimer.Tick += async (_, _) => { _planTimer.Stop(); await PlanBatchAsync(false); };
         _countdownTimer.Tick += (_, _) => RefreshManifest(countdownTick: true);
         _countdownTimer.Start();
+        _gameLogTimer.Tick += async (_, _) => await ReadGameLogAsync();
         Shown += async (_, _) =>
         {
             var accountRestore = RestoreAccountAsync();
@@ -135,7 +154,11 @@ public sealed class MainForm : Form
             if (_activeTradeRun is not null) OpenTradeRunMonitor();
             await accountRestore;
         };
-        FormClosing += (_, _) => { SaveSettings(); SaveSession(); _receiverCancellation?.Cancel(); _pollTimer.Stop(); _planTimer.Stop(); _countdownTimer.Stop(); };
+        FormClosing += (_, _) =>
+        {
+            SaveSettings(); SaveSession(); SaveGameLog(); _receiverCancellation?.Cancel();
+            _pollTimer.Stop(); _planTimer.Stop(); _countdownTimer.Stop(); _gameLogTimer.Stop();
+        };
     }
 
     private void BuildUi()
@@ -162,7 +185,7 @@ public sealed class MainForm : Form
         AddRow(settings, 1, "Status", _status, "Capacity", capacityRow);
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight };
-        buttons.Controls.AddRange([_watch, _scanRecent, _testOld, _planNow, _comparePlans, _openRoute, _execute, _editContract, _travelMap, _tradeIdeas, _tradeMonitor, _openHistory, _forgetImages, _clear, _account, _pairPhone, _sendTablet, _accountStatus]);
+        buttons.Controls.AddRange([_watch, _scanRecent, _testOld, _planNow, _comparePlans, _openRoute, _execute, _editContract, _travelMap, _tradeIdeas, _tradeMonitor, _gameLogButton, _openHistory, _forgetImages, _clear, _account, _pairPhone, _sendTablet, _accountStatus]);
         settings.Controls.Add(buttons, 1, 2);
         settings.SetColumnSpan(buttons, 3);
 
@@ -184,11 +207,12 @@ public sealed class MainForm : Form
         _planNow.Click += async (_, _) => { _lastPlannedFingerprint = null; await PlanBatchAsync(true); };
         _comparePlans.Click += async (_, _) => await ComparePlansAsync();
         _openRoute.Click += (_, _) => OpenRouteView();
-        _execute.Click += (_, _) => OpenExecutionMode();
+        _execute.Click += async (_, _) => await OpenExecutionModeAsync();
         _editContract.Click += (_, _) => EditSelectedContract();
         _travelMap.Click += (_, _) => OpenTravelMap();
         _tradeIdeas.Click += (_, _) => OpenTradeIdeas();
         _tradeMonitor.Click += (_, _) => OpenTradeRunMonitor();
+        _gameLogButton.Click += (_, _) => OpenGameLogWindow();
         _openHistory.Click += (_, _) => OpenHistoryFolder();
         _forgetImages.Click += (_, _) => ForgetProcessedImages();
         _clear.Click += (_, _) =>
@@ -325,6 +349,7 @@ public sealed class MainForm : Form
             }
             _folder.Text = found;
             SaveSettings();
+            UpdateGameLogWatcher();
             _status.Text = Directory.Exists(found)
                 ? $"Screenshot folder found — {found}"
                 : "Star Citizen found — the screenshots folder appears after your first Print Screen in game";
@@ -794,9 +819,10 @@ public sealed class MainForm : Form
         new RoutePlanForm(_currentManifest, CurrentShip(), _manifest.Text, _travelTimes).Show(this);
     }
 
-    private void OpenExecutionMode()
+    private async Task OpenExecutionModeAsync()
     {
         if (_currentManifest is null || _currentManifest.Contracts.Count == 0) return;
+        var manifest = _currentManifest;
         var fingerprint = ContractIdentity.PlanFingerprint(_currentManifest);
         if (_execution is null || !_execution.PlanFingerprint.Equals(fingerprint, StringComparison.OrdinalIgnoreCase))
         {
@@ -806,19 +832,51 @@ public sealed class MainForm : Form
             _execution = new ExecutionProgress
             {
                 PlanFingerprint = fingerprint,
+                Contracts = _currentManifest.Contracts.Select(ContractIdentity.Fingerprint).ToList(),
                 ShipName = CurrentShip().Name,
                 Route = _currentManifest.LocalRoute.ToList()
             };
             SaveSession();
         }
-        var executionWindow = new ExecutionForm(_currentManifest, CurrentShip(), _travelTimes, _execution, progress =>
+
+        // A run not yet under way starts by confirming its contracts are accepted. The game log goes first so the
+        // contracts it has seen accepted are already ticked.
+        var progress = _execution;
+        if (!progress.CompletedTasks.Any(x => x.Value && !x.Key.StartsWith("accept|", StringComparison.Ordinal)))
         {
-            _execution = progress;
+            _execute.Enabled = false;
+            try
+            {
+                await ApplyGameLogAsync([], refresh: false);
+            }
+            catch (Exception ex)
+            {
+                // The log only pre-ticks; the player can still tick by hand.
+                _status.Text = $"Game log could not be read: {ex.Message}";
+            }
+            finally
+            {
+                _execute.Enabled = true;
+            }
+            if (!ReferenceEquals(_currentManifest, manifest) || !ReferenceEquals(_execution, progress)) return;
+            using var confirm = new AcceptContractsForm(manifest, progress);
+            if (confirm.ShowDialog(this) != DialogResult.OK) return;
+            confirm.Apply(progress);
+            SaveSession();
+        }
+
+        var executionWindow = new ExecutionForm(manifest, CurrentShip(), _travelTimes, progress, saved =>
+        {
+            _execution = saved;
             SaveSession();
             if (_tabletPlan is not null) _ = PublishTabletPlanAsync(_tabletPlan);
         });
-        executionWindow.FormClosed += (_, _) => InvalidatePlan();
+        _executionWindow?.Close();
+        _executionWindow = executionWindow;
+        executionWindow.FormClosed += (_, _) => { if (ReferenceEquals(_executionWindow, executionWindow)) _executionWindow = null; InvalidatePlan(); };
         executionWindow.Show(this);
+        // Contracts accepted before the checklist was opened are ticked straight away.
+        _ = ApplyGameLogAsync([], refresh: false);
     }
 
     private async Task ComparePlansAsync()
@@ -887,7 +945,8 @@ public sealed class MainForm : Form
             return;
         }
         var host = new TradeHost(_settings.Trade, _ocr, _ships, CurrentShip, () => _folder.Text.Trim(),
-            folder => { _folder.Text = folder; SaveSettings(); }, SaveSettings, SendRunToTabletAsync, SetTradeTrackerEnabledAsync);
+            folder => { _folder.Text = folder; SaveSettings(); UpdateGameLogWatcher(); }, SaveSettings, SendRunToTabletAsync, SetTradeTrackerEnabledAsync,
+            () => _authSession?.Account.DisplayName, () => _settings.ReadGameLog, SetReadGameLog, () => _gameLogStatus);
         var window = _tradeWindow = new TradeIdeasForm(CurrentShip(), AppContext.BaseDirectory, _tradeStation, host);
         window.FormClosed += (_, _) => { _tradeStation = window.Station; _tradeWindow = null; SaveSettings(); };
         window.Show(this);
@@ -996,6 +1055,7 @@ public sealed class MainForm : Form
             _pairPhone.Enabled = true;
             RestorePairingSession();
             if (_settings.Trade.ShareTradeStats) _ = SetTradeTrackerEnabledAsync(true);
+            UpdateGameLogWatcher();
         }
         catch (Exception ex) when (ex is InvalidOperationException or UriFormatException)
         {
@@ -1103,6 +1163,7 @@ public sealed class MainForm : Form
         _pairPhone.Text = "Pair phone";
         _pairPhone.Enabled = false;
         UpdateSendTabletButton();
+        UpdateGameLogWatcher();
     }
 
     private async Task SendAnonymousLaunchAsync()
@@ -1143,11 +1204,16 @@ public sealed class MainForm : Form
         _pairPhone.Enabled = true;
         SaveSettings();
         _ = SetTradeTrackerEnabledAsync(_settings.Trade.ShareTradeStats);
+        UpdateGameLogWatcher();
     }
 
     private async Task PairPhoneAsync()
     {
         if (_authSession is null) return;
+        if (_tabletLinked && MessageBox.Show(this,
+                "A tablet is linked already. Pair again only if the tablet asks for a new link — the current link stops working.\n\nShow a new pairing code?",
+                "Pair phone", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
         _pairPhone.Enabled = false;
         try
         {
@@ -1181,7 +1247,8 @@ public sealed class MainForm : Form
         }
         catch (Exception ex) when (ex is AccountApiException or HttpRequestException or TaskCanceledException)
         {
-            _pairPhone.Text = "Pair phone";
+            // The old link is only replaced once a new code exists, so a failure leaves it running.
+            _pairPhone.Text = _tabletLinked ? "Phone connected — pair again" : "Pair phone";
             _pairPhone.Enabled = true;
             MessageBox.Show(this, ex.Message, "Pairing failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
@@ -1229,7 +1296,10 @@ public sealed class MainForm : Form
                     BeginInvoke(async () =>
                     {
                         _tabletLinked = true;
-                        _pairPhone.Text = "Phone connected";
+                        // Stays clickable: the tablet can drop its side of the link (Relink PC, or a 404) without
+                        // the PC ever hearing about it, and a fresh code is then the only way back.
+                        _pairPhone.Text = "Phone connected — pair again";
+                        _pairPhone.Enabled = true;
                         _pairingForm?.Close();
                         // A re-link gets back what the tablet already had; anything new only goes out through Send to tablet.
                         if (_tabletRun is not null) await PublishTradeRunAsync(_tabletRun);
@@ -1823,6 +1893,7 @@ public sealed class MainForm : Form
                 return "Leaderboard participation is off; earlier contributions are hidden from public totals.";
 
             var backfill = await SyncPendingCommunityTradesAsync();
+            backfill += await SyncCommunityContractsAsync();
             return $"Participating as {_authSession.Account.DisplayName}; completed runs will appear in the public totals.{backfill}";
         }
         catch (Exception ex) when (ex is AccountApiException or HttpRequestException or TaskCanceledException)
@@ -1882,6 +1953,58 @@ public sealed class MainForm : Form
         }
     }
 
+    // Sends the hauling contracts the game log saw completed. Called after every log read, so a server that cannot
+    // be reached is tried again only after a pause rather than every two seconds.
+    private async Task<string> SyncCommunityContractsAsync()
+    {
+        if (!_settings.Trade.ShareTradeStats || !_settings.ReadGameLog || _authSession is null || _gameLog is not { } tracker ||
+            _syncingContracts || DateTime.UtcNow < _contractRetryUtc) return "";
+        var ready = tracker.ForCommunityTracker();
+        if (ready.Count == 0) return "";
+        _syncingContracts = true;
+        var sent = 0;
+        string? failure = null;
+        try
+        {
+            var client = new AccountClient(_apiBaseUrl);
+            var session = await RefreshAccountAsync(client);
+            foreach (var contract in ready)
+            {
+                try
+                {
+                    await client.UploadCompletedContractAsync(session.AccessToken, new CommunityContractUpload
+                    {
+                        MissionId = Guid.Parse(contract.MissionId), Scu = contract.TotalScu, RewardAuec = contract.RewardAuec,
+                        AcceptedUtc = contract.AcceptedUtc, CompletedUtc = contract.EndedUtc!.Value, LeaderboardOptIn = true
+                    }, CancellationToken.None);
+                    contract.TrackerSubmitted = true;
+                    sent++;
+                }
+                catch (AccountApiException ex) when (ex.StatusCode == 400)
+                {
+                    contract.TrackerRejected = true;
+                    failure = ex.Message;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is AccountApiException or HttpRequestException or TaskCanceledException)
+        {
+            failure = ex.Message;
+            _contractRetryUtc = DateTime.UtcNow.AddMinutes(5);
+        }
+        finally { _syncingContracts = false; }
+
+        if (sent > 0 || failure is not null) SaveGameLog();
+        var message = sent > 0 ? $" Added {sent:N0} completed contract{(sent == 1 ? "" : "s")} to the community tracker." : "";
+        if (failure is not null) message += $" Community contract upload failed: {failure}";
+        if (message.Length > 0)
+        {
+            _gameLogNotices.Add(new(DateTime.UtcNow, message.Trim()));
+            _gameLogWindow?.RefreshFromLog();
+        }
+        return message;
+    }
+
     private async Task<string> SyncPendingCommunityTradesAsync()
     {
         List<long> pending;
@@ -1914,6 +2037,241 @@ public sealed class MainForm : Form
         {
             return $" Existing journal uploads finished, but their saved status could not be re-read: {ex.Message}";
         }
+    }
+
+    private string GameLogPath() => _settings.GameLogPath.Trim() is { Length: > 0 } path ? path : GameLogReader.Locate(_folder.Text.Trim());
+
+    // Reads Game.log only while the setting is on and an account is signed in; anything else pauses it.
+    private void UpdateGameLogWatcher()
+    {
+        var path = GameLogPath();
+        if (!_settings.ReadGameLog || _authSession is null || path.Length == 0)
+        {
+            _gameLogTimer.Stop();
+            _gameLogStatus = !_settings.ReadGameLog ? "Off" : _authSession is null ? "Paused: sign in to read the game log" : "Set the screenshot folder first; Game.log is found next to it";
+            _gameLogButton.Enabled = false;
+            _gameLogWindow?.RefreshFromLog();
+            return;
+        }
+        _gameLog ??= new GameLogTracker(AppContext.BaseDirectory, _commodityTable);
+        if (_gameLogReader is null || !_gameLogReader.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
+        {
+            _gameLogReader = new GameLogReader(path);
+            if (_gameLog.State.LogPath.Equals(path, StringComparison.OrdinalIgnoreCase))
+                _gameLogReader.Resume(_gameLog.State.ReaderSessionId, _gameLog.State.Offset);
+            else _gameLog.ResetForNewFile(path);
+            _gameLogParser.Reset();
+        }
+        _gameLogButton.Enabled = true;
+        _gameLogStatus = File.Exists(path) ? $"Reading {path}" : $"Waiting for the game to write {path}";
+        _gameLogTimer.Start();
+        _ = ReadGameLogAsync();
+    }
+
+    private string SetReadGameLog(bool enable)
+    {
+        if (!enable)
+        {
+            _settings.ReadGameLog = false;
+            SaveSettings();
+            UpdateGameLogWatcher();
+            return "Off. Nothing is read from the game log.";
+        }
+        if (_authSession is null) return "Sign in first: reading the game log is for signed-in accounts.";
+        if (!_settings.ReadGameLog && MessageBox.Show(
+                "Freight Planner will follow the game's Game.log on this PC while it runs:\n\n" +
+                "• hauling contracts you accept and deliver are ticked in Execute route\n" +
+                "• commodity kiosk buys and sells go into the running trade run and the trading journal\n\n" +
+                "It reads the file only; it never touches the game. The log itself stays on this PC. Your tablet gets the same checklist ticks and " +
+                "trade amounts it gets when you tick them by hand" +
+                (_settings.Trade.SyncTradesToUex ? ", and with UEX trade-history sync on, trades read from the log are added there too" : "") + ".\n\n" +
+                "A tick the log makes can always be taken back, and the log never removes one. Turn it on?",
+                "Read Game Log", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return "Not turned on.";
+        _settings.ReadGameLog = true;
+        SaveSettings();
+        UpdateGameLogWatcher();
+        return _gameLogStatus;
+    }
+
+    private void SaveGameLog()
+    {
+        try { _gameLog?.Save(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _gameLogStatus = $"The game-log state could not be saved: {ex.Message}"; }
+    }
+
+    private async Task ReadGameLogAsync()
+    {
+        if (_readingGameLog || _gameLogReader is not { } reader || _gameLog is not { } tracker || !_gameLogTimer.Enabled) return;
+        _readingGameLog = true;
+        try
+        {
+            var notices = new List<GameLogNotice>();
+            var read = false;
+            // A long log is caught up a few chunks at a time, so the window stays responsive on the first read.
+            for (var chunk = 0; chunk < 4; chunk++)
+            {
+                var session = reader.SessionId;
+                IReadOnlyList<string> lines;
+                try { lines = await Task.Run(() => reader.ReadNew()); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _gameLogStatus = $"Game.log could not be read: {ex.Message}";
+                    return;
+                }
+                if (!session.Equals(reader.SessionId, StringComparison.Ordinal)) _gameLogParser.Reset();
+                if (lines.Count == 0) break;
+                read = true;
+                notices.AddRange(tracker.Apply(lines.Select(_gameLogParser.Feed).OfType<GameLogEvent>().ToList()));
+                (tracker.State.ReaderSessionId, tracker.State.Offset) = (reader.SessionId, reader.Offset);
+            }
+            if (read) _gameLogStatus = $"Reading {reader.Path} — last line {tracker.State.LastLogUtc?.ToLocalTime():HH:mm:ss}";
+            await ApplyGameLogAsync(notices, refresh: read);
+            if (read || notices.Count > 0) SaveGameLog();
+        }
+        finally { _readingGameLog = false; }
+    }
+
+    // What the log has shown, applied to the open checklist and the running trade run. Safe to call at any time:
+    // everything it does is done once. The Game log window is redrawn only when something changed, so a row
+    // selected there stays selected.
+    private async Task ApplyGameLogAsync(List<GameLogNotice> notices, bool refresh = true)
+    {
+        if (_gameLog is not { } tracker || !_settings.ReadGameLog || _authSession is null) return;
+
+        if (_execution is { } progress && ExecutionContracts(progress) is { Count: > 0 } flying)
+        {
+            var bindings = progress.LogMissions.Count;
+            var ticks = GameLogApplier.ExecutionTicks(flying, progress, tracker.State.Contracts);
+            // An accepted contract has no offer countdown any more; without this its expired offer timer would
+            // drop it from the plan while it is being flown.
+            var accepted = flying.Where(x => !x.ContractDeadlineNotApplicable &&
+                progress.LogMissions.ContainsKey(ContractIdentity.Fingerprint(x))).ToList();
+            foreach (var scan in accepted) scan.ContractDeadlineNotApplicable = true;
+            if (accepted.Count > 0) RefreshGrid(refreshManifest: false);
+            foreach (var tick in ticks)
+            {
+                progress.CompletedTasks[tick.Key] = true;
+                if (tick.LoadedScu > 0) progress.LoadedScu[tick.Key] = Math.Max(progress.LoadedScu.GetValueOrDefault(tick.Key), tick.LoadedScu);
+                progress.LogApplied.Add(tick.Key);
+            }
+            if (ticks.Count > 0 || accepted.Count > 0 || progress.LogMissions.Count != bindings) SaveSession();
+            if (ticks.Count > 0)
+            {
+                _executionWindow?.ReloadProgress();
+                if (_tabletPlan is not null) _ = PublishTabletPlanAsync(_tabletPlan);
+                notices.Add(new(DateTime.UtcNow, $"Ticked {ticks.Count} checklist row(s) in Execute route from the game log"));
+            }
+        }
+
+        if (_activeTradeRun is { IsCompleted: false } run) await ApplyGameLogTradesAsync(run, tracker, notices);
+
+        var unconfirmed = tracker.Unconfirmed().Count;
+        if (unconfirmed > 0 && unconfirmed != _gameLogUnconfirmed)
+            notices.Add(new(DateTime.UtcNow, $"{unconfirmed} contract(s) not seen since the game restarted — open Game log to say whether they are still active"));
+        _gameLogUnconfirmed = unconfirmed;
+
+        if (notices.Count > 0)
+        {
+            _gameLogNotices.AddRange(notices);
+            if (_gameLogNotices.Count > 200) _gameLogNotices.RemoveRange(0, _gameLogNotices.Count - 200);
+            _status.Text = $"Game log: {notices[^1].Text}";
+        }
+        if (refresh || notices.Count > 0) _gameLogWindow?.RefreshFromLog();
+        if (_settings.Trade.ShareTradeStats && await SyncCommunityContractsAsync() is { Length: > 0 } shared)
+            _status.Text = $"Game log:{shared}";
+    }
+
+    // The contracts of the checklist being flown: the ones it was made for, else (a checklist saved before that
+    // was recorded) the ones its accept rows name, else the current plan when the checklist belongs to it.
+    private List<ContractScan> ExecutionContracts(ExecutionProgress progress)
+    {
+        var keys = progress.Contracts.Count > 0
+            ? progress.Contracts.ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : progress.CompletedTasks.Keys.Where(x => x.StartsWith("accept|", StringComparison.Ordinal)).Select(x => x["accept|".Length..])
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (keys.Count == 0 && _currentManifest is { } manifest &&
+            progress.PlanFingerprint.Equals(ContractIdentity.PlanFingerprint(manifest), StringComparison.OrdinalIgnoreCase))
+            keys = manifest.Contracts.Select(ContractIdentity.Fingerprint).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return _contracts.Concat(_currentManifest?.Contracts ?? [])
+            .Where(x => keys.Contains(ContractIdentity.Fingerprint(x)))
+            .DistinctBy(ContractIdentity.Fingerprint).ToList();
+    }
+
+    private async Task ApplyGameLogTradesAsync(TradeRun run, GameLogTracker tracker, List<GameLogNotice> notices)
+    {
+        var key = run.StartedUtc.Ticks;
+        var trades = tracker.State.Trades;
+        // A buy goes in once; after that the purchase is the player's to correct, and the log only adds to it
+        // when the kiosk records another buy for the same lot.
+        if (GameLogApplier.Purchase(run, trades, DateTime.UtcNow) is { } purchase && purchase.Trades.Any(x => x.RunKey != key))
+        {
+            foreach (var trade in purchase.Trades) trade.RunKey = key;
+            if (purchase.Scu > run.Scu)
+            {
+                foreach (var trade in purchase.Trades) trade.Note = $"Not added: {purchase.Scu:N0} SCU is more than the {run.Scu:N0} SCU planned. Enter it in the trade monitor.";
+                notices.Add(new(purchase.Utc, purchase.Trades[0].Note));
+            }
+            else
+            {
+                try
+                {
+                    run.RecordPurchase(purchase.Scu, purchase.PricePerScu, purchase.Utc);
+                    foreach (var trade in purchase.Trades) trade.Note = $"Purchase of the {run.Commodity} run";
+                    notices.Add(new(purchase.Utc, $"Purchase recorded from the game log: {purchase.Scu:N0} SCU {run.Commodity} at {purchase.PricePerScu:N2} aUEC/SCU"));
+                    await FinishTradeRunChangeAsync(run, TradeRun.Bought, true);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    foreach (var trade in purchase.Trades) trade.Note = $"Not added: {ex.Message}";
+                    notices.Add(new(purchase.Utc, $"The purchase from the game log was not recorded: {ex.Message}"));
+                }
+            }
+        }
+
+        foreach (var sale in GameLogApplier.NewSales(run, trades.Where(x => x.RunKey != key)))
+        {
+            // The sale waits until the purchase is in, which a sale right after buying settles at once.
+            if (!run.IsBought) break;
+            sale.RunKey = key;
+            var scu = Math.Min(run.RemainingScu, (int)Math.Round(sale.Scu));
+            if (scu <= 0)
+            {
+                sale.Note = "Not added: all of the run's cargo is already sold";
+                continue;
+            }
+            var buyer = GameLogApplier.SaleOption(run, sale.Shop);
+            try
+            {
+                run.RecordSale(buyer.TerminalId, buyer.TerminalName, scu, sale.PricePerScu, DateTime.SpecifyKind(sale.Utc, DateTimeKind.Utc));
+                sale.Note = $"Sale of the {run.Commodity} run, booked to {buyer.TerminalName}" + (scu < (int)Math.Round(sale.Scu) ? $" ({scu:N0} of {sale.Scu:0.##} SCU)" : "");
+                notices.Add(new(sale.Utc, $"Sale recorded from the game log: {scu:N0} SCU {run.Commodity} at {sale.PricePerScu:N2} aUEC/SCU, {buyer.TerminalName}"));
+                await FinishTradeRunChangeAsync(run, TradeRun.Sold, true);
+            }
+            catch (InvalidOperationException ex)
+            {
+                sale.Note = $"Not added: {ex.Message}";
+                notices.Add(new(sale.Utc, $"The sale from the game log was not recorded: {ex.Message}"));
+            }
+            if (run.IsCompleted) break;
+        }
+    }
+
+    private void OpenGameLogWindow()
+    {
+        if (_gameLog is null) return;
+        if (_gameLogWindow is { IsDisposed: false })
+        {
+            _gameLogWindow.Activate();
+            return;
+        }
+        var window = _gameLogWindow = new GameLogForm(_gameLog, () => $"Game log: {_gameLogStatus}", () => _gameLogNotices, () =>
+        {
+            SaveGameLog();
+            _ = ApplyGameLogAsync([]);
+        });
+        window.FormClosed += (_, _) => { if (ReferenceEquals(_gameLogWindow, window)) _gameLogWindow = null; };
+        window.Show(this);
     }
 
     private void RestoreSession()

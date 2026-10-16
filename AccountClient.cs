@@ -78,6 +78,15 @@ public sealed class AccountClient
             throw new AccountApiException(await ReadErrorAsync(response, cancellationToken), (int)response.StatusCode);
     }
 
+    public async Task UploadCompletedContractAsync(string accessToken, CommunityContractUpload contract, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "api/contracts/completed") { Content = JsonContent.Create(contract) };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        using var response = await _http.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            throw new AccountApiException(await ReadErrorAsync(response, cancellationToken), (int)response.StatusCode);
+    }
+
     public async Task SetTradeProfileAsync(string accessToken, bool leaderboardOptIn, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Put, "api/trades/profile")
@@ -180,6 +189,16 @@ public sealed record MobilePlanSnapshot(long Revision, DateTime UpdatedAtUtc, st
 
 public sealed record MobilePlanStop(int Number, string Location, int TravelMinutesFromPrevious,
     IReadOnlyList<string> Deliveries, IReadOnlyList<string> Pickups, IReadOnlyList<string> Packing);
+
+public sealed class CommunityContractUpload
+{
+    public Guid MissionId { get; set; }
+    public int Scu { get; set; }
+    public int? RewardAuec { get; set; }
+    public DateTime AcceptedUtc { get; set; }
+    public DateTime CompletedUtc { get; set; }
+    public bool LeaderboardOptIn { get; set; }
+}
 
 public sealed class CommunityTradeUpload
 {

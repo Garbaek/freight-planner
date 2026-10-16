@@ -15,6 +15,7 @@ FreightPlanner-windows*/
 
 # Local runtime data: holds your own contracts, screenshots paths and OCR text
 active-session.json
+game-log.json
 ignored-images.json
 plan-history/
 uex-cache/

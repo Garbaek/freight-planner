@@ -11,9 +11,12 @@ public sealed class TradeSettingsPanel : UserControl
     private readonly Button _remove = TradeUi.Button("Remove");
     private readonly CheckBox _test = new() { Text = "Send reports as a test: it tries the connection and reports nothing. Untick to report for real.", AutoSize = true };
     private readonly CheckBox _syncTrades = new() { Text = "Add Bought and Sold checkpoints to my personal UEX trade history", AutoSize = true };
-    private readonly CheckBox _shareTrades = new() { Text = "Contribute completed runs to the website totals and top-10 leaderboard", AutoSize = true };
+    private readonly CheckBox _shareTrades = new() { Text = "Contribute completed trade runs and logged hauling contracts to the website totals and top-10 leaderboards", AutoSize = true };
     private readonly CheckBox _shareUsage = new() { Text = "Share one anonymous app-launch count when Freight Planner opens (platform and version only)", AutoSize = true };
     private readonly Label _trackerStatus = new() { AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(22, 0, 3, 2) };
+    private readonly Label _signedIn = new() { AutoSize = true, Margin = new Padding(3, 6, 3, 4) };
+    private readonly CheckBox _readGameLog = new() { Text = "Read Game Log", AutoSize = true, Font = new Font(Control.DefaultFont, FontStyle.Bold) };
+    private readonly Label _gameLogStatus = new() { AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(22, 0, 3, 2) };
     private readonly TextBox _folder = new() { Width = 560 };
     private readonly Button _browse = TradeUi.Button("Browse…");
     private readonly CheckBox _watch = new() { Text = "While this window is open, read new screenshots and queue the commodity terminals on the Market reporter tab", AutoSize = true };
@@ -27,6 +30,12 @@ public sealed class TradeSettingsPanel : UserControl
         Dock = DockStyle.Fill;
         AutoScroll = true;
         var settings = context.Settings;
+
+        var freightAccount = Group("Account", 172, _signedIn, _readGameLog,
+            Note("Automate many of the functions and have them beamed directly to your tablet for easy handling of both hauling contracts\r\n" +
+                 "and commodity trading. Freight Planner follows the game's own Game.log file on this PC: it ticks accepted and delivered contracts\r\n" +
+                 "and records your kiosk buys and sells. Only the checklist and trade amounts go to your tablet; the log itself never leaves the PC."),
+            _gameLogStatus);
 
         var account = Group("UEX account — needed to submit prices or personal trades", 196,
             Note("Reading prices needs no account. To report prices or keep trade history, UEX wants an app token (create an app at https://uexcorp.space/api/apps)\r\n" +
@@ -53,7 +62,7 @@ public sealed class TradeSettingsPanel : UserControl
         var data = Group("Local data", 62, Note($"Observations and the trading journal are stored in {context.Store.PathOnDisk}"));
 
         // Docked from the bottom of the list up, so the first group ends on top.
-        Controls.AddRange([data, prices, ocr, submitting, account]);
+        Controls.AddRange([data, prices, ocr, submitting, account, freightAccount]);
 
         _mode.Items.AddRange(["UEX reports and my own confirmed prices", "UEX reports only", "My own confirmed prices only"]);
         _mode.SelectedIndex = (int)settings.PriceMode;
@@ -65,6 +74,7 @@ public sealed class TradeSettingsPanel : UserControl
         _watch.Checked = settings.WatchTerminalScreenshots;
         _folder.Text = context.Host.ScreenshotFolder();
         ShowStored();
+        ShowAccount();
         _loading = false;
 
         _saveCredentials.Click += (_, _) => SaveCredentials();
@@ -84,6 +94,14 @@ public sealed class TradeSettingsPanel : UserControl
         _mode.SelectedIndexChanged += (_, _) => Apply();
         _maxAge.ValueChanged += (_, _) => Apply();
         foreach (var box in new[] { _test, _syncTrades, _shareUsage, _watch }) box.CheckedChanged += (_, _) => Apply();
+        _readGameLog.CheckedChanged += (_, _) =>
+        {
+            if (_loading) return;
+            _gameLogStatus.Text = context.Host.SetReadGameLog(_readGameLog.Checked);
+            ShowAccount(keepStatus: true);
+        };
+        // Signing in or out happens in the main window, so look again whenever this tab is shown.
+        VisibleChanged += (_, _) => { if (Visible) ShowAccount(); };
         _shareTrades.CheckedChanged += async (_, _) =>
         {
             if (_loading) return;
@@ -93,6 +111,19 @@ public sealed class TradeSettingsPanel : UserControl
             try { _trackerStatus.Text = await context.Host.SetTradeTracker(_shareTrades.Checked); }
             finally { _shareTrades.Enabled = true; }
         };
+    }
+
+    private void ShowAccount(bool keepStatus = false)
+    {
+        var user = _context.Host.SignedInAs();
+        var wasLoading = _loading;
+        _loading = true;
+        _readGameLog.Checked = _context.Host.ReadGameLog();
+        _loading = wasLoading;
+        _readGameLog.Enabled = user is not null;
+        _signedIn.Text = user is null ? "Signed out — sign in with the Account button in the main window to use these features." : $"Signed in as {user}";
+        _signedIn.ForeColor = user is null ? Color.Firebrick : Color.FromArgb(23, 128, 93);
+        if (!keepStatus) _gameLogStatus.Text = _context.Host.GameLogStatus();
     }
 
     private static TextBox Secret() => new() { Width = 300, UseSystemPasswordChar = true, Margin = new Padding(3, 3, 14, 3) };

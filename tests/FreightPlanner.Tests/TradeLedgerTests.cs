@@ -45,7 +45,7 @@ public sealed class TradeLedgerTests : IDisposable
         Assert.Equal(["Alpha <Pilot>", "Bravo"], stats.TopTraders.Select(x => x.DisplayName));
         Assert.Equal([3_300d, 1_000d], stats.TopTraders.Select(x => x.SalesVolume));
 
-        var html = LandingPage.Render([], stats, new PublicUsageStats(7, new Dictionary<string, long> { ["windows"] = 7 }));
+        var html = LandingPage.Render([], stats, PublicContractStats.Empty, new PublicUsageStats(7, new Dictionary<string, long> { ["windows"] = 7 }));
         Assert.Contains("Alpha &lt;Pilot&gt;", html);
         Assert.DoesNotContain("Alpha <Pilot>", html);
         Assert.Contains("7 app launches", html);
@@ -54,6 +54,50 @@ public sealed class TradeLedgerTests : IDisposable
         stats = await ledger.PublicStatsAsync(CancellationToken.None);
         Assert.Single(stats.TopTraders);
         Assert.Equal("Bravo", stats.TopTraders[0].DisplayName);
+    }
+
+    [Fact]
+    public async Task ContractStats_ShareTheTradeOptInAndCountAMissionOnce()
+    {
+        Directory.CreateDirectory(_directory);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Storage:TradesPath"] = Path.Combine(_directory, "trades.db")
+        }).Build();
+        var ledger = new TradeLedger(config, new TestEnvironment(_directory));
+        var alpha = Account("Alpha <Hauler>");
+        var bravo = Account("Bravo");
+        var privatePilot = Account("Private");
+        await ledger.SetProfileAsync(alpha, true, CancellationToken.None);
+        await ledger.SetProfileAsync(bravo, true, CancellationToken.None);
+        await ledger.SetProfileAsync(privatePilot, false, CancellationToken.None);
+
+        var mission = Guid.NewGuid();
+        await ledger.AddContractAsync(alpha, Contract(mission, 24, 45_500), CancellationToken.None);
+        await ledger.AddContractAsync(alpha, Contract(mission, 24, null), CancellationToken.None); // A resend keeps the known reward.
+        await ledger.AddContractAsync(alpha, Contract(Guid.NewGuid(), 8, 20_000), CancellationToken.None);
+        await ledger.AddContractAsync(bravo, Contract(Guid.NewGuid(), 120, 150_000), CancellationToken.None);
+        await ledger.AddContractAsync(privatePilot, Contract(Guid.NewGuid(), 500, 900_000), CancellationToken.None);
+
+        var stats = await ledger.PublicContractStatsAsync(CancellationToken.None);
+
+        Assert.Equal(2, stats.Haulers);
+        Assert.Equal(3, stats.Contracts);
+        Assert.Equal(152, stats.Scu);
+        Assert.Equal(215_500, stats.Rewards);
+        Assert.Equal(["Alpha <Hauler>", "Bravo"], stats.TopHaulers.Select(x => x.DisplayName));
+        Assert.Equal([2L, 1L], stats.TopHaulers.Select(x => x.Contracts));
+
+        var html = LandingPage.Render([], PublicTradeStats.Empty, stats, new PublicUsageStats(0, new Dictionary<string, long>()));
+        var trades = html.IndexOf("COMMUNITY TRADE TRACKER", StringComparison.Ordinal);
+        var contracts = html.IndexOf("COMPLETED CONTRACTS", StringComparison.Ordinal);
+        Assert.True(trades >= 0 && contracts > trades);
+        Assert.Contains("Alpha &lt;Hauler&gt;", html);
+        Assert.Contains($"{215_500:N0}", html);
+
+        await ledger.SetProfileAsync(alpha, false, CancellationToken.None);
+        stats = await ledger.PublicContractStatsAsync(CancellationToken.None);
+        Assert.Equal(["Bravo"], stats.TopHaulers.Select(x => x.DisplayName));
     }
 
     [Fact]
@@ -111,6 +155,16 @@ public sealed class TradeLedgerTests : IDisposable
         DisplayName = name,
         PasswordHash = "test",
         CreatedAtUtc = DateTime.UtcNow
+    };
+
+    private static CompletedContractRequest Contract(Guid mission, int scu, int? reward) => new()
+    {
+        MissionId = mission,
+        Scu = scu,
+        RewardAuec = reward,
+        AcceptedUtc = DateTime.UtcNow.AddHours(-1),
+        CompletedUtc = DateTime.UtcNow,
+        LeaderboardOptIn = true
     };
 
     private static CompletedTradeRequest Trade(Guid id, int scu, double buy, double sell, double costs) => new()

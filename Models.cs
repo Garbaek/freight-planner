@@ -99,6 +99,8 @@ public enum PlanPreference
 public sealed class ExecutionProgress
 {
     public string PlanFingerprint { get; set; } = "";
+    // The contracts on this checklist (ContractIdentity fingerprints), so it can be followed after the plan changed.
+    public List<string> Contracts { get; set; } = [];
     public string ShipName { get; set; } = "";
     public List<string> Route { get; set; } = [];
     public int CurrentStopIndex { get; set; }
@@ -113,6 +115,10 @@ public sealed class ExecutionProgress
     public Dictionary<int, DateTime> StopCompletedAtUtc { get; set; } = [];
     public HashSet<int> RecordedHandlingStops { get; set; } = [];
     public HashSet<int> RecordedTravelArrivals { get; set; } = [];
+    // Game.log: the mission each planned contract turned out to be, and the rows the log has ticked. A row the
+    // log ticked once is never ticked by it again, so the player can always take a tick back.
+    public Dictionary<string, string> LogMissions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> LogApplied { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class AppSettings
@@ -125,5 +131,9 @@ public sealed class AppSettings
     public string ApiBaseUrl { get; set; } = "https://freightplanner.cipherdispatch.com";
     // The station last picked in Trade ideas.
     public string TradeStation { get; set; } = "";
+    // Follow the game's Game.log to tick contracts and record kiosk trades. Signed-in accounts only; off by default.
+    public bool ReadGameLog { get; set; }
+    // Empty means LIVE\Game.log beside the screenshot folder.
+    public string GameLogPath { get; set; } = "";
     public TradeSettings Trade { get; set; } = new();
 }
