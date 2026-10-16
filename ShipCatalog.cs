@@ -95,7 +95,12 @@ public static class ShipCatalog
         var grids = ship.Grids ?? [];
         if (grids.Count == 0) return "no cargo grid listed";
         var largest = grids.Max(CratePlanner.LargestCrate);
-        var shape = grids.Count == 1 ? $"grid {grids[0].Width} × {grids[0].Height} × {grids[0].Length}" : $"{grids.Count} grids";
+        var kinds = grids.GroupBy(x => (x.Width, x.Height, x.Length)).ToArray();
+        static string Box((int W, int H, int L) g) => $"{g.W} × {g.H} × {g.L}";
+        // Up to three kinds of grid are named, as wide × high × long; beyond that the list would not fit next to the capacity.
+        var shape = grids.Count == 1 ? $"grid {Box(kinds[0].Key)}"
+            : kinds.Length <= 3 ? $"grids {string.Join(" + ", kinds.Select(x => (x.Count() > 1 ? $"{x.Count()} of " : "") + Box(x.Key)))}"
+            : $"{grids.Count} grids";
         return $"{shape}, crates up to {largest} SCU";
     }
 

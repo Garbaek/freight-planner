@@ -167,7 +167,7 @@ public sealed class TradingJournalPanel : UserControl
 public sealed class TradeEditorForm : Form
 {
     private readonly TradeContext _context;
-    private readonly ComboBox _ship = new() { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDown, AutoCompleteMode = AutoCompleteMode.SuggestAppend, AutoCompleteSource = AutoCompleteSource.ListItems, IntegralHeight = false, DropDownHeight = 320 };
+    private readonly ComboBox _ship = new() { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDown, IntegralHeight = false, DropDownHeight = 320 };
     private readonly ComboBox _commodity = Picker();
     private readonly ComboBox _origin = Picker();
     private readonly ComboBox _destination = Picker();
@@ -234,7 +234,7 @@ public sealed class TradeEditorForm : Form
         AcceptButton = save;
         CancelButton = cancel;
 
-        _ship.Items.AddRange(context.Host.Ships.Select(x => x.Name).ToArray<object>());
+        NameSearch.Attach(_ship, context.Host.Ships.Select(x => x.Name).ToArray());
         _ship.Text = trade.Ship;
         TradeUi.Fill(_commodity, context.Commodities, x => x.Id == trade.CommodityId);
         TradeUi.Fill(_origin, context.Terminals, x => x.Id == trade.OriginId);

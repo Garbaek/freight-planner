@@ -101,7 +101,9 @@ public class ShipCatalogTests
         var spirit = ShipCatalog.DescribeCargo(Ship("Crusader C1 Spirit"));
         Assert.Contains("64 SCU on 2 cargo grids", spirit);
         Assert.Contains("2 × 2 wide × 2 high × 8 long = 32 SCU each", spirit);
-        Assert.Equal("2 grids, crates up to 32 SCU", ShipCatalog.SummarizeCargo(Ship("Crusader C1 Spirit")));
+        Assert.Equal("grids 2 of 2 × 2 × 8, crates up to 32 SCU", ShipCatalog.SummarizeCargo(Ship("Crusader C1 Spirit")));
+        Assert.Equal("grids 4 × 3 × 9 + 2 of 2 × 3 × 1, crates up to 32 SCU", ShipCatalog.SummarizeCargo(Ship("MISC Freelancer MAX")));
+        Assert.Equal("grids 8 of 8 × 6 × 8 + 8 of 4 × 6 × 8, crates up to 32 SCU", ShipCatalog.SummarizeCargo(Ship("MISC Hull C")));
     }
 
     [Fact]
@@ -126,4 +128,32 @@ public class ShipCatalogTests
 
     [Fact]
     public void The_file_names_the_patch_its_grids_are_from() => Assert.StartsWith("4.", ShipCatalog.VerifiedForPatch(AppContext.BaseDirectory));
+
+    [Fact]
+    public void A_ship_is_found_by_any_part_of_its_name()
+    {
+        var names = Ships.Select(x => x.Name).ToArray();
+        // The A1 and E1 Spirit carry no cargo, so the C1 is the only Spirit in the list.
+        Assert.Equal(["Crusader C1 Spirit"], NameSearch.Filter(names, "spirit"));
+        Assert.Contains("Consolidated Outland Nomad", NameSearch.Filter(names, "%Nomad%"));
+        Assert.Contains("Consolidated Outland Nomad", NameSearch.Filter(names, "outland nomad"));
+        Assert.Contains("Consolidated Outland Nomad", NameSearch.Filter(names, "nomad outland"));
+        Assert.Equal(names.Length, NameSearch.Filter(names, "").Count);
+        Assert.Equal("Consolidated Outland Nomad", NameSearch.Resolve(names, "nomad"));
+        Assert.Equal("Crusader C1 Spirit", NameSearch.Resolve(names, "crusader c1 spirit"));
+        Assert.Equal("Crusader C1 Spirit", NameSearch.Resolve(names, "c1 spirit"));
+        Assert.Equal("Crusader C1 Spirit", NameSearch.Resolve(names, "spirit"));
+        Assert.Null(NameSearch.Resolve(names, "crusader"));
+        Assert.Null(NameSearch.Resolve(names, "no such ship"));
+    }
+
+    [Fact]
+    public void A_crate_longer_or_taller_than_every_grid_is_refused_whatever_the_SCU_left()
+    {
+        // 64 SCU in an 8 × 1 × 8 floor: room for the SCU, but a 32 SCU crate is two cells high.
+        var floor = new ShipProfile("Flat hold", 64, [new CargoGrid(8, 1, 8)]);
+        Assert.Contains("No 32, 24, 16, 8 SCU crate fits.", ShipCatalog.DescribeCargo(floor));
+        Assert.Equal(0, CratePlanner.MostOf(32, floor.Grids!).Count);
+        Assert.Equal(16, CratePlanner.MostOf(4, floor.Grids!).Count);
+    }
 }

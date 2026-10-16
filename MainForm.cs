@@ -74,8 +74,6 @@ public sealed class MainForm : Form
     {
         Dock = DockStyle.Fill,
         DropDownStyle = ComboBoxStyle.DropDown,
-        AutoCompleteMode = AutoCompleteMode.SuggestAppend,
-        AutoCompleteSource = AutoCompleteSource.ListItems,
         IntegralHeight = false,
         DropDownHeight = 420
     };
@@ -168,7 +166,7 @@ public sealed class MainForm : Form
         settings.Controls.Add(buttons, 1, 2);
         settings.SetColumnSpan(buttons, 3);
 
-        _ship.Items.AddRange(_ships.Select(x => x.Name).ToArray());
+        NameSearch.Attach(_ship, _ships.Select(x => x.Name).ToArray());
         _ship.SelectedIndexChanged += (_, _) =>
         {
             var selected = _ships.FirstOrDefault(x => x.Name == _ship.Text);
