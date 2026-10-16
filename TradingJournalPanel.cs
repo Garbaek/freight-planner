@@ -234,7 +234,7 @@ public sealed class TradeEditorForm : Form
         AcceptButton = save;
         CancelButton = cancel;
 
-        NameSearch.Attach(_ship, context.Host.Ships.Select(x => x.Name).ToArray());
+        NameSearch.Attach(_ship, context.Host.Ships.Select(x => x.Name).ToArray(), ShipCatalog.OtherNames(context.Host.Ships));
         _ship.Text = trade.Ship;
         TradeUi.Fill(_commodity, context.Commodities, x => x.Id == trade.CommodityId);
         TradeUi.Fill(_origin, context.Terminals, x => x.Id == trade.OriginId);

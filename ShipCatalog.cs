@@ -29,10 +29,15 @@ public static class ShipCatalog
             .ToArray();
     }
 
-    // The ship of that name, or the one that carried the name before the game renamed it.
+    // The ship of that name, the one that carried the name before the game renamed it, or the one it is an edition of.
     public static ShipProfile? Find(IReadOnlyList<ShipProfile> ships, string name) =>
         ships.FirstOrDefault(x => x.Name == name) ??
-        ships.FirstOrDefault(x => x.FormerNames?.Contains(name, StringComparer.OrdinalIgnoreCase) == true);
+        ships.FirstOrDefault(x => x.FormerNames?.Contains(name, StringComparer.OrdinalIgnoreCase) == true) ??
+        ships.FirstOrDefault(x => x.Editions?.Contains(name, StringComparer.OrdinalIgnoreCase) == true);
+
+    // The other names a search finds each ship by: its paint and prize editions and what it used to be called.
+    public static IReadOnlyDictionary<string, IReadOnlyList<string>> OtherNames(IEnumerable<ShipProfile> ships) =>
+        ships.DistinctBy(x => x.Name).ToDictionary(x => x.Name, x => (IReadOnlyList<string>)[.. x.Editions ?? [], .. x.FormerNames ?? []]);
 
     // The game patch the grids in ships.json were read from; empty when the file does not say.
     public static string VerifiedForPatch(string baseDirectory) => Read(Path.Combine(baseDirectory, "ships.json"))?.VerifiedForPatch ?? "";
@@ -107,7 +112,7 @@ public static class ShipCatalog
     private static List<ShipProfile> LoadFile(string path) =>
         Read(path)?.Ships
             .Where(x => !string.IsNullOrWhiteSpace(x.Name) && x.CapacityScu is > 0 and <= 5000)
-            .Select(x => new ShipProfile(x.Name.Trim(), x.CapacityScu, Grids(x), (x.Note ?? "").Trim(), x.FormerNames ?? []))
+            .Select(x => new ShipProfile(x.Name.Trim(), x.CapacityScu, Grids(x), (x.Note ?? "").Trim(), x.FormerNames ?? [], x.Editions ?? []))
             .ToList() ?? [];
 
     private static List<CargoGrid> Grids(ShipCatalogEntry entry)
@@ -146,6 +151,7 @@ public sealed class ShipCatalogEntry
     public int CapacityScu { get; set; }
     public List<CargoGridEntry> Grids { get; set; } = [];
     public List<string> FormerNames { get; set; } = [];
+    public List<string> Editions { get; set; } = [];
     public string Note { get; set; } = "";
 }
 

@@ -166,7 +166,7 @@ public sealed class MainForm : Form
         settings.Controls.Add(buttons, 1, 2);
         settings.SetColumnSpan(buttons, 3);
 
-        NameSearch.Attach(_ship, _ships.Select(x => x.Name).ToArray());
+        NameSearch.Attach(_ship, _ships.Select(x => x.Name).ToArray(), ShipCatalog.OtherNames(_ships));
         _ship.SelectedIndexChanged += (_, _) =>
         {
             var selected = _ships.FirstOrDefault(x => x.Name == _ship.Text);

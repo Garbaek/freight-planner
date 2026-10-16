@@ -84,8 +84,9 @@ public sealed record CargoGrid(int Width, int Height, int Length, int MaxCrateSc
 }
 
 // FormerNames are what the ship was called in earlier catalogs, before the game renamed it.
+// Editions are paint and prize versions with the same grids, which a search finds under their own names.
 public sealed record ShipProfile(string Name, int CapacityScu, IReadOnlyList<CargoGrid>? Grids = null, string Note = "",
-    IReadOnlyList<string>? FormerNames = null);
+    IReadOnlyList<string>? FormerNames = null, IReadOnlyList<string>? Editions = null);
 
 public enum PlanPreference
 {

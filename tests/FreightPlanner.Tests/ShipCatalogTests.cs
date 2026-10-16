@@ -156,4 +156,22 @@ public class ShipCatalogTests
         Assert.Equal(0, CratePlanner.MostOf(32, floor.Grids!).Count);
         Assert.Equal(16, CratePlanner.MostOf(4, floor.Grids!).Count);
     }
+
+    [Fact]
+    public void A_paint_or_prize_edition_finds_the_ship_it_copies()
+    {
+        var names = Ships.Select(x => x.Name).ToArray();
+        var others = ShipCatalog.OtherNames(Ships);
+        Assert.Equal(["Drake Caterpillar"], NameSearch.Filter(names, "caterpillar pirate", others));
+        Assert.Equal(["Drake Caterpillar"], NameSearch.Filter(names, "pirate", others));
+        Assert.Equal(["Aegis Avenger Titan"], NameSearch.Filter(names, "titan renegade", others));
+        Assert.Equal(["RSI Constellation Mk IV Phoenix"], NameSearch.Filter(names, "phoenix emerald", others));
+        Assert.Contains("Aegis Reclaimer", NameSearch.Filter(names, "best in show", others));
+        Assert.Equal("Drake Caterpillar", NameSearch.Resolve(names, "Drake Caterpillar Pirate", others));
+        // Without the other names, an edition's own words find nothing.
+        Assert.Empty(NameSearch.Filter(names, "pirate"));
+        // A renamed ship is still found by the name it had before.
+        Assert.Equal("RSI Constellation Mk IV Taurus", NameSearch.Resolve(names, "RSI Constellation Taurus", others));
+        Assert.Equal("Drake Caterpillar", ShipCatalog.Find(Ships, "Drake Caterpillar Pirate")?.Name);
+    }
 }
