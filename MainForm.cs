@@ -115,6 +115,8 @@ public sealed class MainForm : Form
     private readonly Button _sendTablet = new() { Text = "Send to tablet", AutoSize = true, Enabled = false };
     private readonly Label _accountStatus = new() { Text = "Signed out", AutoSize = true, Padding = new Padding(4, 7, 8, 0) };
     private readonly Label _status = new() { Text = "Starting local OCR…", AutoSize = true };
+    private const string ReferralCode = "STAR-5D5C-JG6P";
+    private readonly LinkLabel _referral = new() { Text = $"Referral code {ReferralCode}", AutoSize = true, Padding = new Padding(4, 7, 0, 0) };
     private readonly DataGridView _grid = new() { Dock = DockStyle.Fill, ReadOnly = false, AutoGenerateColumns = false, AllowUserToAddRows = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect };
     private readonly TextBox _manifest = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Font = new Font("Segoe UI", 11) };
 
@@ -185,7 +187,7 @@ public sealed class MainForm : Form
         AddRow(settings, 1, "Status", _status, "Capacity", capacityRow);
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight };
-        buttons.Controls.AddRange([_watch, _scanRecent, _testOld, _planNow, _comparePlans, _openRoute, _execute, _editContract, _travelMap, _tradeIdeas, _tradeMonitor, _gameLogButton, _openHistory, _forgetImages, _clear, _account, _pairPhone, _sendTablet, _accountStatus]);
+        buttons.Controls.AddRange([_watch, _scanRecent, _testOld, _planNow, _comparePlans, _openRoute, _execute, _editContract, _travelMap, _tradeIdeas, _tradeMonitor, _gameLogButton, _openHistory, _forgetImages, _clear, _account, _pairPhone, _sendTablet, _accountStatus, _referral]);
         settings.Controls.Add(buttons, 1, 2);
         settings.SetColumnSpan(buttons, 3);
 
@@ -198,6 +200,13 @@ public sealed class MainForm : Form
         };
         _ship.TextChanged += (_, _) => ShowCargo();
         _capacity.ValueChanged += (_, _) => { ShowCargo(); InvalidatePlan(); };
+        new ToolTip().SetToolTip(_referral, "New to Star Citizen? Enlisting with this code gives you a starting bonus. Click to copy it and open the RSI enlist page.");
+        _referral.LinkClicked += (_, _) =>
+        {
+            try { Clipboard.SetText(ReferralCode); } catch { }
+            try { Process.Start(new ProcessStartInfo($"https://robertsspaceindustries.com/enlist?referral={ReferralCode}") { UseShellExecute = true }); }
+            catch { MessageBox.Show(this, $"Referral code {ReferralCode} was copied.", "Referral code", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+        };
         _cargo.LinkClicked += (_, _) => MessageBox.Show(this, ShipCatalog.DescribeCargo(CurrentShip(), ShipCatalog.VerifiedForPatch(AppContext.BaseDirectory)),
             "Cargo grid", MessageBoxButtons.OK, MessageBoxIcon.Information);
         _findFolder.Click += async (_, _) => await FindScreenshotFolderAsync(announce: true);

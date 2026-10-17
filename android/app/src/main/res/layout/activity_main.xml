@@ -75,6 +75,19 @@
                     android:text="A dedicated manifest display for flight plans, loading order, pickups, and deliveries."
                     android:textColor="#C8D8DA"
                     android:textSize="16sp" />
+
+                <TextView
+                    android:id="@+id/referral"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="20dp"
+                    android:fontFamily="monospace"
+                    android:minHeight="48dp"
+                    android:gravity="center_vertical"
+                    android:text="NEW TO STAR CITIZEN? REFERRAL CODE
+STAR-5D5C-JG6P"
+                    android:textColor="#65D8DE"
+                    android:textSize="13sp" />
             </LinearLayout>
 
             <LinearLayout

@@ -29,6 +29,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private const val REFERRAL_CODE = "STAR-5D5C-JG6P"
+
 class MainActivity : Activity() {
     private lateinit var accountPanel: ScrollView
     private lateinit var cockpitPanel: LinearLayout
@@ -188,6 +190,7 @@ class MainActivity : Activity() {
     private fun wireActions() {
         submit.setOnClickListener { authenticate() }
         switchMode.setOnClickListener { openRegistrationPage() }
+        findViewById<TextView>(R.id.referral).setOnClickListener { openReferralPage() }
         signOut.setOnClickListener { signOut() }
         findViewById<Button>(R.id.demoMode).setOnClickListener {
             demoMode = true
@@ -308,6 +311,15 @@ class MainActivity : Activity() {
         switchMode.text = "CREATE ACCOUNT ON WEBSITE"
         status.text = "NEW ACCOUNTS USE PRIVATE ALTCHA VERIFICATION"
         status.setTextColor(palette.textMuted)
+    }
+
+    private fun openReferralPage() {
+        getSystemService(android.content.ClipboardManager::class.java)
+            ?.setPrimaryClip(android.content.ClipData.newPlainText("Referral code", REFERRAL_CODE))
+        val uri = Uri.parse("https://robertsspaceindustries.com/enlist?referral=$REFERRAL_CODE")
+        if (runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }.isFailure) {
+            showNotice("REFERRAL CODE $REFERRAL_CODE COPIED")
+        }
     }
 
     private fun openRegistrationPage() {
