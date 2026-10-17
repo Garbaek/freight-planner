@@ -641,8 +641,12 @@ public sealed class MarketReporterPanel : UserControl
             return;
         }
         _submit.Enabled = false;
-        try { _status.Text = await UexSubmitFlow.RunAsync(this, _context, rows); }
-        finally { _submit.Enabled = true; }
+        string result;
+        try { result = await UexSubmitFlow.RunAsync(this, _context, rows); }
+        finally { if (!IsDisposed) _submit.Enabled = true; }
+        // The window may have been closed while UEX was answering.
+        if (IsDisposed) return;
+        _status.Text = result;
         RefreshRows();
     }
 

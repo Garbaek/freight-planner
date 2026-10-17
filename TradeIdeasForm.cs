@@ -142,11 +142,14 @@ public sealed class TradeIdeasForm : Form
         _grid.SelectionChanged += (_, _) => _sendTablet.Enabled = SelectedIdea is not null;
         _sendTablet.Click += async (_, _) => await SendToTabletAsync();
         // Saved observations and changed settings show up in the runs straight away.
-        _context.Changed += () =>
+        void follow()
         {
             if (store is not null && _mode.SelectedIndex != (int)host.Settings.PriceMode) _mode.SelectedIndex = (int)host.Settings.PriceMode;
             ShowRoutes();
-        };
+        }
+        _context.Changed += follow;
+        // A UEX upload can finish after the window was closed; a disposed grid has lost its columns.
+        Disposed += (_, _) => _context.Changed -= follow;
         Shown += async (_, _) => await LoadStationsAsync();
     }
 
