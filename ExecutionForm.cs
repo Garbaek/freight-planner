@@ -199,28 +199,42 @@ public sealed class ExecutionForm : Form
         {
             var fp = ContractIdentity.Fingerprint(contract);
             rows.Add(Make($"accept|{fp}", -1, "Accept", $"{contract.Reward:N0} aUEC — {contract.Title}", 0));
-            for (var cargoIndex = 0; cargoIndex < contract.Cargo.Count; cargoIndex++)
+            if (!manifest.IsMultiTrip)
             {
-                var leg = contract.Cargo[cargoIndex];
-                var pickupIndex = FindStop(manifest.LocalRoute, leg.Pickup, 0);
-                var deliveryIndex = FindStop(manifest.LocalRoute, leg.Destination, Math.Max(0, pickupIndex + 1));
-                var identity = $"{fp}|{cargoIndex}";
-                var crates = CratePlanner.Describe(leg.Scu, contract.MaxContainerScu);
-                rows.Add(Make($"collect|{identity}", pickupIndex, "Collect", $"{leg.Scu} SCU {leg.Commodity} for {ManifestOptimizer.MapLocationLabel(leg.Destination)}", leg.Scu, identity));
-                rows.Add(Make($"load|{identity}", pickupIndex, "Load", $"{leg.Commodity} — crates {crates}", leg.Scu, identity));
-                rows.Add(Make($"unload|{identity}", deliveryIndex, "Unload", $"{leg.Commodity} — crates {crates}", leg.Scu, identity));
-                rows.Add(Make($"deliver|{identity}", deliveryIndex, "Deliver", $"{leg.Scu} SCU {leg.Commodity}", leg.Scu, identity));
+                for (var cargoIndex = 0; cargoIndex < contract.Cargo.Count; cargoIndex++)
+                    AddLeg(contract, $"{fp}|{cargoIndex}", "", contract.Cargo[cargoIndex], contract.Cargo[cargoIndex].Scu, 0, "");
+                continue;
             }
+            // Each trip has its own rows for the part of a leg it carries. The game log only knows the whole leg and
+            // calls it picked up after the first part is delivered, so only a delivered leg ticks every trip.
+            foreach (var trip in manifest.Trips)
+                foreach (var part in trip.Cargo.Where(x => ReferenceEquals(x.Contract, contract)))
+                    AddLeg(contract, $"{fp}|{part.LegIndex}|trip{trip.Number}", $"{fp}|{part.LegIndex}", contract.Cargo[part.LegIndex], part.Scu,
+                        trip.FirstStop, $"Trip {trip.Number}/{manifest.Trips.Count}: ");
         }
-        foreach (var row in rows) row.Done = progress.CompletedTasks.GetValueOrDefault(row.Key);
+        foreach (var row in rows)
+            row.Done = progress.CompletedTasks.GetValueOrDefault(row.Key) ||
+                       row.WholeLeg.Length > 0 && progress.CompletedTasks.GetValueOrDefault($"deliver|{row.WholeLeg}");
         // Checklists saved before there were Unload rows: a delivered leg was unloaded.
         foreach (var row in rows.Where(x => x.Action == "Unload" && !progress.CompletedTasks.ContainsKey(x.Key)))
-            row.Done = progress.CompletedTasks.GetValueOrDefault($"deliver|{row.Leg}");
+            row.Done |= progress.CompletedTasks.GetValueOrDefault($"deliver|{row.Leg}");
         return rows.OrderBy(x => x.StopIndex).ThenBy(x => ActionOrder(x.Action)).ToList();
 
-        ExecutionTaskRow Make(string key, int stop, string action, string details, int required, string leg = "") => new()
+        void AddLeg(ContractScan contract, string identity, string wholeLeg, CargoLeg leg, int scu, int from, string trip)
         {
-            Key = key, StopIndex = stop, Stop = stop < 0 ? "—" : (stop + 1).ToString(), Action = action, Details = details, RequiredScu = required, Leg = leg
+            var pickupIndex = FindStop(manifest.LocalRoute, leg.Pickup, from);
+            var deliveryIndex = FindStop(manifest.LocalRoute, leg.Destination, Math.Max(0, pickupIndex + 1));
+            var crates = CratePlanner.Describe(scu, contract.MaxContainerScu);
+            rows.Add(Make($"collect|{identity}", pickupIndex, "Collect", $"{trip}{scu} SCU {leg.Commodity} for {ManifestOptimizer.MapLocationLabel(leg.Destination)}", scu, identity, wholeLeg));
+            rows.Add(Make($"load|{identity}", pickupIndex, "Load", $"{trip}{leg.Commodity} — crates {crates}", scu, identity, wholeLeg));
+            rows.Add(Make($"unload|{identity}", deliveryIndex, "Unload", $"{trip}{leg.Commodity} — crates {crates}", scu, identity, wholeLeg));
+            rows.Add(Make($"deliver|{identity}", deliveryIndex, "Deliver", $"{trip}{scu} SCU {leg.Commodity}", scu, identity, wholeLeg));
+        }
+
+        ExecutionTaskRow Make(string key, int stop, string action, string details, int required, string leg = "", string wholeLeg = "") => new()
+        {
+            Key = key, StopIndex = stop, Stop = stop < 0 ? "—" : (stop + 1).ToString(), Action = action, Details = details, RequiredScu = required,
+            Leg = leg, WholeLeg = wholeLeg
         };
     }
 
@@ -239,6 +253,8 @@ public sealed class ExecutionForm : Form
         public string Key { get; set; } = "";
         // The contract and cargo leg the row belongs to; empty for an Accept row.
         public string Leg { get; set; } = "";
+        // On a multi-trip run, the whole leg this trip's part belongs to: the key the game log ticks.
+        public string WholeLeg { get; set; } = "";
         public int StopIndex { get; set; }
         public string Stop { get; set; } = "";
         public string Action { get; set; } = "";

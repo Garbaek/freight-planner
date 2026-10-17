@@ -35,7 +35,7 @@ public sealed class RoutePlanForm : Form
         };
         var summary = new Label
         {
-            Text = $"{ship.Name}  •  {manifest.TotalScu:N0}/{ship.CapacityScu:N0} SCU  •  " +
+            Text = $"{ship.Name}  •  {ManifestOptimizer.CargoSummary(manifest, ship)}  •  " +
                    (manifest.UnknownRewardCount > 0 ? $"{manifest.TotalReward:N0} known aUEC + {manifest.UnknownRewardCount} unread  •  " : $"{manifest.TotalReward:N0} aUEC  •  ") +
                    $"~{manifest.EstimatedTripMinutes} min + {manifest.SafetyMarginMinutes} min reserve  •  " +
                    (manifest.UnknownAvailabilityCount > 0 ? $"{manifest.UnknownAvailabilityCount} timer(s) unread" :

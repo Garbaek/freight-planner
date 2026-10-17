@@ -27,6 +27,19 @@ public sealed class ManifestResult
     public int ManualOverrideCount => Contracts.Count(x => x.ManualOverride);
     public bool HasKnownAvailability => Contracts.Any(x => x.AvailabilityMinutes is > 0);
     public bool HasUnverifiedValues => UnknownAvailabilityCount > 0 || UnknownRewardCount > 0 || ManualOverrideCount > 0;
+    // Empty when everything goes in one hold-full; otherwise the trips LocalRoute is made of, in order.
+    public List<ManifestTrip> Trips { get; init; } = [];
+    public bool IsMultiTrip => Trips.Count > 1;
+}
+
+// The part of one cargo leg of a contract that is carried on one trip.
+public sealed record TripCargo(ContractScan Contract, int LegIndex, int Scu);
+
+// One hold-full of a run whose cargo is more than the ship takes at once. FirstStop and LastStop are indexes into
+// the manifest's LocalRoute; a trip starts where the last one ended when that is one of its pickups.
+public sealed record ManifestTrip(int Number, int FirstStop, int LastStop, IReadOnlyList<TripCargo> Cargo)
+{
+    public int Scu => Cargo.Sum(x => x.Scu);
 }
 
 public sealed class RouteGuideStep
@@ -44,8 +57,52 @@ public sealed record PlanAlternative(PlanPreference Preference, string Name, str
 
 public static class ManifestOptimizer
 {
+    // A hauling contract can be delivered over several trips, so a checked selection larger than the hold is
+    // split up rather than refused. More trips than this is not a plan anyone would fly.
+    public const int MaxTrips = 20;
+
     public static bool FitsShip(IReadOnlyList<ContractScan> contracts, ShipProfile ship) =>
         contracts.Sum(x => x.TotalScu) <= ship.CapacityScu && CratePlanner.Fits(contracts, ship.Grids);
+
+    // The hold-fulls the contracts' cargo is carried in: one when it all fits at once, otherwise full trips in
+    // contract order as far as the capacity and the cargo grid allow. Null when some cargo can never be loaded
+    // (its crates do not fit the grid even alone) or it would take more than MaxTrips.
+    public static List<List<TripCargo>>? PlanTrips(IReadOnlyList<ContractScan> contracts, ShipProfile ship)
+    {
+        var pieces = contracts.SelectMany(contract => contract.Cargo.Select((leg, index) => new TripCargo(contract, index, leg.Scu)))
+            .Where(x => x.Scu > 0).ToList();
+        if (pieces.Count == 0 || ship.CapacityScu <= 0) return null;
+        if (FitsShip(contracts, ship)) return [pieces];
+
+        var left = pieces.Select(x => x.Scu).ToArray();
+        var trips = new List<List<TripCargo>>();
+        while (left.Any(x => x > 0))
+        {
+            if (trips.Count == MaxTrips) return null;
+            var trip = new List<TripCargo>();
+            var free = ship.CapacityScu;
+            for (var i = 0; i < pieces.Count && free > 0; i++)
+            {
+                if (left[i] == 0) continue;
+                // Whole crates of the contract's largest size, unless the rest of the leg fits.
+                var crate = Math.Max(1, pieces[i].Contract.MaxContainerScu ?? 4);
+                var take = left[i] <= free ? left[i] : free / crate * crate is > 0 and var whole ? whole : free;
+                while (take > 0 && !CratePlanner.Fits(TripContracts([.. trip, pieces[i] with { Scu = take }]), ship.Grids))
+                    take = take % crate != 0 ? take - take % crate : take - crate;
+                if (take <= 0) continue;
+                trip.Add(pieces[i] with { Scu = take });
+                left[i] -= take;
+                free -= take;
+            }
+            if (trip.Count == 0) return null;
+            trips.Add(trip);
+        }
+        return trips;
+    }
+
+    public static string CargoSummary(ManifestResult manifest, ShipProfile ship) => manifest.IsMultiTrip
+        ? $"{manifest.TotalScu:N0} SCU in {manifest.Trips.Count} trips of up to {ship.CapacityScu:N0} SCU"
+        : $"{manifest.TotalScu:N0}/{ship.CapacityScu:N0} SCU";
 
     public static ManifestResult Build(IReadOnlyList<ContractScan> scans, ShipProfile ship, DateTime? planningUtc = null,
         TravelTimeDatabase? travelTimes = null, PlanPreference preference = PlanPreference.Balanced)
@@ -112,29 +169,33 @@ public static class ManifestOptimizer
         var now = planningUtc ?? DateTime.UtcNow;
         var invalid = selected.Any(x => !x.IsEligible && !(x.ManualOverride && x.CanUseManualOverride));
         var expired = selected.Any(x => x.AvailabilityMinutes is > 0 && x.RemainingMinutes(now) <= 0);
-        if (selected.Count == 0 || invalid || expired || !FitsShip(selected, ship))
-            return new ManifestResult { PlanningUtc = now, IsManualSelection = true };
-        return CreateManifest(selected.ToList(), now, manualSelection: true, travelTimes: travelTimes);
+        var trips = selected.Count == 0 || invalid || expired ? null : PlanTrips(selected, ship);
+        if (trips is null) return new ManifestResult { PlanningUtc = now, IsManualSelection = true };
+        return CreateManifest(selected.ToList(), now, manualSelection: true, travelTimes: travelTimes, trips: trips);
     }
 
     public static ManifestResult RefreshExisting(ManifestResult existing, ShipProfile ship, DateTime? planningUtc = null,
         TravelTimeDatabase? travelTimes = null)
     {
         var now = planningUtc ?? DateTime.UtcNow;
-        if (existing.Contracts.Count == 0 || !FitsShip(existing.Contracts, ship))
-            return new ManifestResult { PlanningUtc = now, Preference = existing.Preference };
-        return CreateManifest(existing.Contracts.ToList(), now, existing.IsManualSelection, travelTimes, existing.Preference);
+        // Only a checked selection is split into trips; a suggested run always fits in one.
+        var trips = existing.Contracts.Count == 0 ? null
+            : existing.IsManualSelection ? PlanTrips(existing.Contracts, ship)
+            : FitsShip(existing.Contracts, ship) ? [] : null;
+        if (trips is null) return new ManifestResult { PlanningUtc = now, Preference = existing.Preference };
+        return CreateManifest(existing.Contracts.ToList(), now, existing.IsManualSelection, travelTimes, existing.Preference, trips);
     }
 
     private static ManifestResult CreateManifest(List<ContractScan> selected, DateTime planningUtc, bool manualSelection = false,
-        TravelTimeDatabase? travelTimes = null, PlanPreference preference = PlanPreference.Balanced)
+        TravelTimeDatabase? travelTimes = null, PlanPreference preference = PlanPreference.Balanced, List<List<TripCargo>>? trips = null)
     {
         var displays = BuildLocationDisplays(selected);
         var pickups = selected.SelectMany(GetPickupLocations).Select(x => DisplayFor(x, displays))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var required = selected.SelectMany(x => GetPickupLocations(x).Concat(x.Cargo.Select(c => c.Destination)))
             .Select(x => DisplayFor(x, displays)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var route = BuildLocalRoute(selected, displays, travelTimes);
+        var planned = new List<ManifestTrip>();
+        var route = trips is { Count: > 1 } ? BuildTripRoute(trips, displays, travelTimes, planned) : BuildLocalRoute(selected, displays, travelTimes);
         var travelLegs = travelTimes?.EstimateRoute(route) ?? BuildFallbackTravelLegs(route);
         var estimate = EstimateTripMinutes(selected, route, travelTimes);
         return new ManifestResult
@@ -150,9 +211,49 @@ public static class ManifestOptimizer
             TightestRemainingMinutes = selected.Where(x => x.AvailabilityMinutes is > 0)
                 .Select(x => x.RemainingMinutes(planningUtc)).DefaultIfEmpty(0).Min(),
             IsManualSelection = manualSelection,
-            Preference = preference
+            Preference = preference,
+            Trips = planned
         };
     }
+
+    // The trips one after the other. Each is routed like a run of its own; when one starts where the last ended,
+    // that stop is shared rather than visited twice in a row.
+    private static List<string> BuildTripRoute(List<List<TripCargo>> trips, IReadOnlyDictionary<string, string> displays,
+        TravelTimeDatabase? travelTimes, List<ManifestTrip> planned)
+    {
+        var route = new List<string>();
+        foreach (var cargo in trips)
+        {
+            var leg = BuildLocalRoute(TripContracts(cargo), displays, travelTimes);
+            var first = route.Count > 0 && NormalizeLocation(route[^1]) == NormalizeLocation(leg[0]) ? route.Count - 1 : route.Count;
+            route.AddRange(leg.Skip(route.Count - first));
+            planned.Add(new ManifestTrip(planned.Count + 1, first, route.Count - 1, cargo));
+        }
+        return route;
+    }
+
+    // What one trip carries, as contracts holding just that part of their cargo, so a trip is routed and
+    // described like a run of its own.
+    private static List<ContractScan> TripContracts(IEnumerable<TripCargo> cargo) => cargo.GroupBy(x => x.Contract).Select(group =>
+    {
+        var source = group.Key;
+        var legs = group.Select(x => new CargoLeg
+        {
+            Commodity = source.Cargo[x.LegIndex].Commodity, Scu = x.Scu,
+            Pickup = source.Cargo[x.LegIndex].Pickup, Destination = source.Cargo[x.LegIndex].Destination
+        }).ToList();
+        var legPickups = legs.SelectMany(x => x.Pickup.Split(" + ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Select(NormalizeLocation).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var pickups = GetPickupLocations(source).Where(x => legPickups.Contains(NormalizeLocation(x))).ToList();
+        return new ContractScan
+        {
+            Title = source.Title, Contractor = source.Contractor, Reward = source.Reward, MaxContainerScu = source.MaxContainerScu,
+            AvailabilityMinutes = source.AvailabilityMinutes, ContractDeadlineNotApplicable = source.ContractDeadlineNotApplicable,
+            CapturedAtUtc = source.CapturedAtUtc, SourceFile = source.SourceFile, IsComplete = source.IsComplete,
+            ManualOverride = source.ManualOverride, Cargo = legs,
+            PickupLocations = pickups.Count > 0 ? pickups : GetPickupLocations(source)
+        };
+    }).ToList();
 
     public static string NormalizeLocation(string value)
     {
@@ -198,7 +299,8 @@ public static class ManifestOptimizer
 
     public static List<string> BuildPackingOrder(IReadOnlyList<string> route, ManifestResult manifest)
     {
-        var events = GetDeliveryEvents(route, manifest.Contracts)
+        route = RouteFor(route, manifest);
+        var events = GetRouteEvents(route, manifest).Deliveries
             .GroupBy(x => x.RouteIndex).OrderBy(x => x.Key)
             .Select(x => route[x.Key]).ToList();
         events.Reverse();
@@ -207,19 +309,16 @@ public static class ManifestOptimizer
 
     public static List<RouteGuideStep> BuildRouteGuide(IReadOnlyList<string> route, ManifestResult manifest, TravelTimeDatabase? travelTimes = null)
     {
-        if (!ValidateRoute(route, manifest, out _)) route = manifest.LocalRoute;
-        var events = GetDeliveryEvents(route, manifest.Contracts);
+        route = RouteFor(route, manifest);
+        var (events, pickupEvents) = GetRouteEvents(route, manifest);
         var steps = new List<RouteGuideStep>();
         for (var routeIndex = 0; routeIndex < route.Count; routeIndex++)
         {
-            var canonical = NormalizeLocation(route[routeIndex]);
             var deliveries = events.Where(x => x.RouteIndex == routeIndex)
-                .Select(x => $"Drop off {x.Leg.Scu:N0} SCU {x.Leg.Commodity} ({x.Contract.Reward:N0} aUEC job)").ToList();
-            var pickupContracts = manifest.Contracts.Where(contract => GetPickupLocations(contract).Any(x => NormalizeLocation(x) == canonical) &&
-                                                                       route.Take(routeIndex).All(x => NormalizeLocation(x) != canonical)).ToList();
-            var pickups = pickupContracts.SelectMany(contract => contract.Cargo.Select(leg =>
-                $"Pick up {leg.Scu:N0} SCU {leg.Commodity} for {leg.Destination}{ContainerNote(contract, leg.Scu)}")).ToList();
-            var loadGroups = events.Where(delivery => GetLoadIndex(delivery.Contract, route, delivery.RouteIndex) == routeIndex)
+                .Select(x => $"Drop off {x.Leg.Scu:N0} SCU {x.Leg.Commodity} ({x.Contract.Reward:N0} aUEC job){TripNote(manifest, x.Trip)}").ToList();
+            var pickups = pickupEvents.Where(x => x.RouteIndex == routeIndex).SelectMany(pickup => pickup.Contract.Cargo.Select(leg =>
+                $"Pick up {leg.Scu:N0} SCU {leg.Commodity} for {leg.Destination}{ContainerNote(pickup.Contract, leg.Scu)}{TripNote(manifest, pickup.Trip)}")).ToList();
+            var loadGroups = events.Where(delivery => delivery.LoadIndex == routeIndex)
                 .GroupBy(x => x.RouteIndex).OrderByDescending(x => x.Key).ToList();
             var packing = new List<string>();
             for (var groupIndex = 0; groupIndex < loadGroups.Count; groupIndex++)
@@ -295,7 +394,11 @@ public static class ManifestOptimizer
                 ? $"✓ {(result.IsManualSelection ? "CHECKED CONTRACT PLAN" : "VALIDATED RECOMMENDATION")} — {ship.Name}"
                 : $"⚠ CHECKED CONTRACT PLAN EXCEEDS TIMER BUDGET — {ship.Name}");
             lines.Add($"Pickups: {string.Join("; ", result.PickupStops)}");
-            lines.Add($"Cargo: {result.TotalScu:N0} / {ship.CapacityScu:N0} SCU (capacity enforced locally)");
+            lines.Add(result.IsMultiTrip
+                ? $"Cargo: {result.TotalScu:N0} SCU in {result.Trips.Count} trips — {string.Join(" + ", result.Trips.Select(x => x.Scu.ToString("N0")))} SCU, up to {ship.CapacityScu:N0} SCU per trip"
+                : $"Cargo: {result.TotalScu:N0} / {ship.CapacityScu:N0} SCU (capacity enforced locally)");
+            if (result.IsMultiTrip)
+                lines.Add("Multi-trip run: the cargo is more than the hold. Load only the SCU listed for each trip; the contract stays open between trips.");
             lines.Add(result.UnknownRewardCount > 0
                 ? $"Known reward: {result.TotalReward:N0} aUEC + {result.UnknownRewardCount} unread reward(s)"
                 : $"Combined reward: {result.TotalReward:N0} aUEC (calculated locally)");
@@ -344,13 +447,17 @@ public static class ManifestOptimizer
         if (deferred.Count > 0)
         {
             lines.Add("");
-            lines.Add(result.IsManualSelection ? "VALID BUT UNCHECKED" : "VALID BUT DEFERRED — CONSIDER FOR THE NEXT RUN");
+            lines.Add(!result.IsManualSelection ? "VALID BUT DEFERRED — CONSIDER FOR THE NEXT RUN"
+                : deferred.Any(x => x.SelectedForPlan) ? "VALID BUT NOT IN THIS PLAN" : "VALID BUT UNCHECKED");
             foreach (var scan in deferred.OrderBy(x => x.PlanningMinutesRemaining(result.PlanningUtc)).ThenByDescending(x => x.Reward))
             {
                 var timer = scan.ContractDeadlineNotApplicable ? "accepted — no offer timer" : $"{FormatDuration(scan.RemainingMinutes(result.PlanningUtc))} left";
-                var grid = scan.TotalScu <= ship.CapacityScu && !CratePlanner.Fits([scan], ship.Grids)
-                    ? $" — ⚠ crates ({CratePlanner.DescribeContainers([scan])}) do not fit the {ship.Name} cargo grid" : "";
-                lines.Add($"• {scan.Reward:N0} aUEC — {scan.TotalScu:N0} SCU — {string.Join("; ", GetPickupLocations(scan).Select(MapLocationLabel))} → {string.Join("; ", scan.Cargo.Select(x => MapLocationLabel(x.Destination)).Distinct(StringComparer.OrdinalIgnoreCase))} — {timer}{grid}");
+                var trips = scan.TotalScu > ship.CapacityScu ? PlanTrips([scan], ship) : null;
+                var grid = scan.TotalScu <= ship.CapacityScu ? CratePlanner.Fits([scan], ship.Grids) ? "" : $" — ⚠ crates ({CratePlanner.DescribeContainers([scan])}) do not fit the {ship.Name} cargo grid"
+                    : trips is null ? $" — ⚠ more than {MaxTrips} trips, or crates ({CratePlanner.DescribeContainers([scan])}) that do not fit the {ship.Name} cargo grid"
+                    : $" — needs {trips.Count} trips in the {ship.Name}: check it alone and press Plan checked jobs for a multi-trip route";
+                var checkedMark = result.IsManualSelection && scan.SelectedForPlan ? "☑ checked — " : "";
+                lines.Add($"• {checkedMark}{scan.Reward:N0} aUEC — {scan.TotalScu:N0} SCU — {string.Join("; ", GetPickupLocations(scan).Select(MapLocationLabel))} → {string.Join("; ", scan.Cargo.Select(x => MapLocationLabel(x.Destination)).Distinct(StringComparer.OrdinalIgnoreCase))} — {timer}{grid}");
             }
             lines.Add(result.IsManualSelection
                 ? "Check different jobs and press Plan checked jobs to rebuild the route."
@@ -392,14 +499,14 @@ public static class ManifestOptimizer
 
     private static void AppendRouteActions(List<string> lines, IReadOnlyList<string> route, ManifestResult result)
     {
-        var deliveryEvents = GetDeliveryEvents(route, result.Contracts);
+        var (deliveryEvents, pickupEvents) = GetRouteEvents(route, result);
         lines.Add("");
         lines.Add("ROUTE ACTIONS (pickup-before-delivery validated)");
         for (var index = 0; index < route.Count; index++)
         {
-            var canonical = NormalizeLocation(route[index]);
-            var pickups = result.Contracts.Where(contract => GetPickupLocations(contract).Any(x => NormalizeLocation(x) == canonical) &&
-                                                             route.Take(index).All(x => NormalizeLocation(x) != canonical)).ToList();
+            foreach (var trip in result.Trips.Where(x => result.IsMultiTrip && x.FirstStop == index))
+                lines.Add($"— TRIP {trip.Number} OF {result.Trips.Count}: {trip.Scu:N0} SCU —");
+            var pickups = pickupEvents.Where(x => x.RouteIndex == index).Select(x => x.Contract).ToList();
             var deliveries = deliveryEvents.Where(x => x.RouteIndex == index).ToList();
             var actionParts = new List<string>();
             var pickupScu = pickups.Where(x => GetPickupLocations(x).Count == 1).Sum(x => x.TotalScu);
@@ -419,17 +526,17 @@ public static class ManifestOptimizer
 
     private static void AppendLoadPlan(List<string> lines, IReadOnlyList<string> route, ManifestResult result)
     {
-        var events = GetDeliveryEvents(route, result.Contracts);
+        var events = GetRouteEvents(route, result).Deliveries;
         lines.Add("");
         lines.Add("DETERMINISTIC LOAD / STACK PLAN BY PICKUP");
         lines.Add("At combined stops, unload due cargo first. Then load later deliveries deepest and the next delivery most accessible.");
         for (var routeIndex = 0; routeIndex < route.Count; routeIndex++)
         {
-            var loads = events.Where(delivery => GetLoadIndex(delivery.Contract, route, delivery.RouteIndex) == routeIndex)
+            var loads = events.Where(delivery => delivery.LoadIndex == routeIndex)
                 .GroupBy(x => x.RouteIndex).OrderByDescending(x => x.Key).ToList();
             if (loads.Count == 0) continue;
             var total = loads.Sum(group => group.Sum(x => x.Leg.Scu));
-            lines.Add($"{MapLocationLabel(route[routeIndex])} — load {total:N0} SCU after completing any delivery here:");
+            lines.Add($"{MapLocationLabel(route[routeIndex])}{TripNote(result, loads[0].First().Trip)} — load {total:N0} SCU after completing any delivery here:");
             for (var zoneIndex = 0; zoneIndex < loads.Count; zoneIndex++)
             {
                 var group = loads[zoneIndex];
@@ -455,10 +562,48 @@ public static class ManifestOptimizer
         return pickupIndices.Count > 0 && pickupIndices.All(index => index >= 0) ? pickupIndices.Max() : -1;
     }
 
-    private static List<DeliveryEvent> GetDeliveryEvents(IReadOnlyList<string> route, IReadOnlyList<ContractScan> contracts)
+    // A route that can be followed for the manifest: the one given, or the planned one when the given one does
+    // not work. A multi-trip run is only ever flown the way it was planned.
+    private static IReadOnlyList<string> RouteFor(IReadOnlyList<string> route, ManifestResult manifest) =>
+        manifest.IsMultiTrip
+            ? route.Select(NormalizeLocation).SequenceEqual(manifest.LocalRoute.Select(NormalizeLocation)) ? route : manifest.LocalRoute
+            : ValidateRoute(route, manifest, out _) ? route : manifest.LocalRoute;
+
+    private static string TripNote(ManifestResult manifest, ManifestTrip? trip) =>
+        manifest.IsMultiTrip && trip is not null ? $" — trip {trip.Number} of {manifest.Trips.Count}" : "";
+
+    // Where along the route each cargo leg is loaded and delivered and each contract's cargo is picked up. On a
+    // multi-trip run every trip is worked out on its own stretch of the route with the part of the cargo it carries.
+    private static (List<DeliveryEvent> Deliveries, List<PickupEvent> Pickups) GetRouteEvents(IReadOnlyList<string> route, ManifestResult manifest)
+    {
+        var segments = manifest.IsMultiTrip && route.Count == manifest.LocalRoute.Count
+            ? manifest.Trips.Select(trip => (Offset: trip.FirstStop, Route: route.Skip(trip.FirstStop).Take(trip.LastStop - trip.FirstStop + 1).ToList(),
+                Contracts: TripContracts(trip.Cargo), Trip: (ManifestTrip?)trip)).ToList()
+            : [(0, route.ToList(), manifest.Contracts, null)];
+        var deliveries = new List<DeliveryEvent>();
+        var pickups = new List<PickupEvent>();
+        foreach (var (offset, segment, contracts, trip) in segments)
+        {
+            foreach (var (index, contract, leg) in GetDeliveryEvents(segment, contracts))
+            {
+                var load = GetLoadIndex(contract, segment, index);
+                deliveries.Add(new DeliveryEvent(index + offset, contract, leg, load < 0 ? -1 : load + offset, trip));
+            }
+            for (var index = 0; index < segment.Count; index++)
+            {
+                var canonical = NormalizeLocation(segment[index]);
+                foreach (var contract in contracts.Where(contract => GetPickupLocations(contract).Any(x => NormalizeLocation(x) == canonical) &&
+                                                                     segment.Take(index).All(x => NormalizeLocation(x) != canonical)))
+                    pickups.Add(new PickupEvent(index + offset, contract, trip));
+            }
+        }
+        return (deliveries, pickups);
+    }
+
+    private static List<(int RouteIndex, ContractScan Contract, CargoLeg Leg)> GetDeliveryEvents(IReadOnlyList<string> route, IReadOnlyList<ContractScan> contracts)
     {
         var actual = route.Select(NormalizeLocation).ToList();
-        var events = new List<DeliveryEvent>();
+        var events = new List<(int RouteIndex, ContractScan Contract, CargoLeg Leg)>();
         foreach (var contract in contracts)
         {
             var pickups = GetPickupLocations(contract).Select(NormalizeLocation).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -468,7 +613,7 @@ public static class ManifestOptimizer
                 var index = Enumerable.Range(0, actual.Count).FirstOrDefault(i =>
                     actual[i].Equals(destination, StringComparison.OrdinalIgnoreCase) &&
                     pickups.All(pickup => actual.Take(i).Any(x => x.Equals(pickup, StringComparison.OrdinalIgnoreCase))), -1);
-                if (index >= 0) events.Add(new DeliveryEvent(index, contract, leg));
+                if (index >= 0) events.Add((index, contract, leg));
             }
         }
         return events;
@@ -603,5 +748,6 @@ public static class ManifestOptimizer
     };
 
     private sealed record TripCandidate(List<ContractScan> Contracts, ManifestResult Manifest, double Score);
-    private sealed record DeliveryEvent(int RouteIndex, ContractScan Contract, CargoLeg Leg);
+    private sealed record DeliveryEvent(int RouteIndex, ContractScan Contract, CargoLeg Leg, int LoadIndex, ManifestTrip? Trip);
+    private sealed record PickupEvent(int RouteIndex, ContractScan Contract, ManifestTrip? Trip);
 }

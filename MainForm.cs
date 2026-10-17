@@ -569,16 +569,13 @@ public sealed class MainForm : Form
                 RefreshManifest();
                 return;
             }
-            if (checkedContracts.Sum(x => x.TotalScu) > profile.CapacityScu)
+            // More cargo than the hold is flown in several trips; only cargo that can never be loaded stops the plan.
+            if (ManifestOptimizer.PlanTrips(checkedContracts, profile) is null)
             {
-                _planWarning = $"The checked jobs total {checkedContracts.Sum(x => x.TotalScu):N0} SCU, exceeding the {profile.CapacityScu:N0} SCU ship capacity.";
-                _status.Text = "Checked jobs exceed ship capacity";
-                RefreshManifest();
-                return;
-            }
-            if (!CratePlanner.Fits(checkedContracts, profile.Grids))
-            {
-                _planWarning = $"The checked jobs come as {CratePlanner.DescribeContainers(checkedContracts)} crates, which do not fit the {profile.Name} cargo grid.";
+                _planWarning = checkedContracts.Sum(x => x.TotalScu) > profile.CapacityScu
+                    ? $"The checked jobs total {checkedContracts.Sum(x => x.TotalScu):N0} SCU and come as {CratePlanner.DescribeContainers(checkedContracts)} crates. " +
+                      $"They cannot be split into {ManifestOptimizer.MaxTrips} or fewer trips that fit the {profile.Name} cargo grid. Check fewer jobs or choose a larger ship."
+                    : $"The checked jobs come as {CratePlanner.DescribeContainers(checkedContracts)} crates, which do not fit the {profile.Name} cargo grid.";
                 _status.Text = "Checked jobs do not fit the cargo grid";
                 RefreshManifest();
                 return;
@@ -669,10 +666,10 @@ public sealed class MainForm : Form
         {
             _lastPlannedFingerprint = fingerprint;
             _status.Text = manifest.TimerBudgetOverridden
-                ? $"Route ready with timer override — {manifest.TotalScu:N0}/{profile.CapacityScu:N0} SCU"
+                ? $"Route ready with timer override — {ManifestOptimizer.CargoSummary(manifest, profile)}"
                 : manifest.HasUnverifiedValues
-                ? $"Local route ready — {manifest.TotalScu:N0}/{profile.CapacityScu:N0} SCU with manual override(s)"
-                : $"Local route ready — {manifest.TotalScu:N0}/{profile.CapacityScu:N0} SCU validated";
+                ? $"Local route ready — {ManifestOptimizer.CargoSummary(manifest, profile)} with manual override(s)"
+                : $"Local route ready — {ManifestOptimizer.CargoSummary(manifest, profile)} validated";
         }
         catch (Exception ex)
         {
@@ -1535,7 +1532,7 @@ public sealed class MainForm : Form
         var title = manifest.TimerBudgetOverridden ? "TIMER OVERRIDE FLIGHT PLAN"
             : manifest.HasUnverifiedValues ? "UNVERIFIED FLIGHT PLAN"
             : "CURRENT FLIGHT PLAN";
-        var summary = $"{ship.Name} • {manifest.TotalScu:N0}/{ship.CapacityScu:N0} SCU • " +
+        var summary = $"{ship.Name} • {ManifestOptimizer.CargoSummary(manifest, ship)} • " +
                       (manifest.UnknownRewardCount > 0 ? $"{manifest.TotalReward:N0} known aUEC" : $"{manifest.TotalReward:N0} aUEC") +
                       $" • ~{manifest.EstimatedTripMinutes:N0} min";
         var stops = ManifestOptimizer.BuildRouteGuide(manifest.LocalRoute, manifest, _travelTimes)
