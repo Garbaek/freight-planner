@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>FreightPlanner</AssemblyName>
     <RootNamespace>FreightCopilot</RootNamespace>
-    <Version>0.9.2</Version>
+    <Version>0.9.3</Version>
     <Company>Garbæk IT</Company>
     <Authors>Garbæk IT</Authors>
     <Product>Freight Planner</Product>

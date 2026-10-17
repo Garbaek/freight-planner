@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.3 — 2026-10-17
+
+Windows and Android.
+
+- **Contracts bigger than your hold are planned as several trips.** Check a hauling job with more cargo than the ship takes (66 SCU in a 24 SCU Nomad) and Plan checked jobs splits it into full trips that fit the cargo grid (24 + 24 + 18 SCU) on one route, instead of refusing it with "exceeding the ship capacity". The plan, the route window, the tablet steps and Execute route say which trip each pickup and drop-off belongs to. A suggested run still fits in one hold-full and says how many trips a larger contract needs. Only cargo whose crates never fit the grid is still refused.
+- Execute route has rows for each trip. The game log ticks every trip of a leg once that leg is fully delivered; the trips before that are ticked by hand.
+- A Star Citizen referral code is shown next to the account buttons on Windows and on the tablet's sign-in screen. Clicking it copies the code and opens the RSI enlist page.
+- Trade ideas no longer crash when a UEX upload finishes after the window was closed.
+
 ## 0.9.2 — 2026-10-16
 
 Windows app only; the Android app stays at 0.9.1.
